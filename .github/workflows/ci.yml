@@ -19,7 +19,17 @@ jobs:
           pip install -r docker/requirements.txt -r requirements-dev.txt
       - name: Validate deployment shell scripts
         run: |
-          bash -n scripts/deploy-docker.sh scripts/install-native.sh scripts/deploy-fleet-node.sh docker/entrypoint.sh
+          bash -n scripts/deploy-docker.sh scripts/install-native.sh scripts/deploy-fleet-node.sh scripts/deploy-fleet-central.sh docker/entrypoint.sh
+      - name: Validate Docker Compose overlays
+        run: |
+          mkdir -p secrets
+          printf 'ci-placeholder' > secrets/cloudflare-tunnel-token
+          printf 'ci-placeholder' > secrets/fleet-node-token
+          printf 'ci-placeholder' > secrets/fleet-access-client-secret
+          printf '{"agent-a":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agent-b":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' > secrets/fleet-node-tokens.json
+          FLEET_NODE_ID=agent-a FLEET_CONTROL_URL=https://admin.2004123.xyz FLEET_ACCESS_CLIENT_ID=ci-test docker compose -f docker-compose.yml -f docker-compose.fleet.yml config --quiet
+          FLEET_NODE_ID=agent-a FLEET_CONTROL_URL=https://admin.2004123.xyz FLEET_ACCESS_CLIENT_ID=ci-test MCP_DOCKER_SOCKET=1 MCP_HOST_DOCKER_CLI=/usr/bin/docker docker compose -f docker-compose.yml -f docker-compose.fleet.yml -f docker-compose.host-docker.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.central.yml config --quiet
       - name: Lint (syntax / undefined names)
         run: ruff check .
       - name: Tests

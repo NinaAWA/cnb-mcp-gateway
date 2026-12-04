@@ -1,7 +1,8 @@
 """Central fleet registry for authenticated MCP node heartbeats.
 
-The fleet database is deliberately separate from the per-node audit database:
-remote heartbeats never share or merge local audit records.
+The fleet database is separate from per-node audit databases. Node credentials
+are loaded from a Docker secret file when configured, with env JSON retained
+only as a backwards-compatible development fallback.
 """
 from __future__ import annotations
 
@@ -25,6 +26,33 @@ def _utcnow() -> str:
 
 def valid_node_id(value: Any) -> bool:
     return isinstance(value, str) and bool(NODE_ID_RE.fullmatch(value))
+
+
+def load_node_tokens() -> dict[str, str]:
+    """Read central node secrets from a mounted secret file or dev env JSON."""
+    secret_path = os.environ.get("FLEET_NODE_TOKENS_FILE", "").strip()
+    if secret_path:
+        try:
+            raw = Path(secret_path).read_text(encoding="utf-8")
+        except OSError:
+            return {}
+    else:
+        raw = os.environ.get("FLEET_NODE_TOKENS", "{}")
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        node_id: secret
+        for node_id, secret in parsed.items()
+        if valid_node_id(node_id) and isinstance(secret, str) and len(secret) >= 32
+    }
+
+
+def get_node_secret(node_id: str) -> str | None:
+    return load_node_tokens().get(node_id)
 
 
 class FleetStore:
@@ -59,7 +87,6 @@ class FleetStore:
                         last_seen TEXT NOT NULL,
                         last_seen_epoch REAL NOT NULL,
                         last_sent_at INTEGER NOT NULL,
-                        remote_ip TEXT NOT NULL,
                         services_json TEXT NOT NULL,
                         metrics_json TEXT NOT NULL
                     );
@@ -88,12 +115,12 @@ class FleetStore:
             raise ValueError("heartbeat object exceeds size limit")
         return encoded
 
-    def upsert_heartbeat(self, payload: dict[str, Any], remote_ip: str = "") -> bool:
+    def upsert_heartbeat(self, payload: dict[str, Any]) -> bool:
         node_id = payload.get("node_id")
         if not valid_node_id(node_id):
             raise ValueError("invalid node_id")
         sent_at = payload.get("sent_at")
-        if not isinstance(sent_at, int) or sent_at <= 0:
+        if isinstance(sent_at, bool) or not isinstance(sent_at, int) or sent_at <= 0:
             raise ValueError("invalid sent_at")
 
         node_name = str(payload.get("node_name") or node_id)[:120]
@@ -116,8 +143,8 @@ class FleetStore:
                     """
                     INSERT INTO fleet_nodes (
                         node_id, node_name, hostname, version, first_seen, last_seen,
-                        last_seen_epoch, last_sent_at, remote_ip, services_json, metrics_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_seen_epoch, last_sent_at, services_json, metrics_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
                         node_name=excluded.node_name,
                         hostname=excluded.hostname,
@@ -125,13 +152,12 @@ class FleetStore:
                         last_seen=excluded.last_seen,
                         last_seen_epoch=excluded.last_seen_epoch,
                         last_sent_at=excluded.last_sent_at,
-                        remote_ip=excluded.remote_ip,
                         services_json=excluded.services_json,
                         metrics_json=excluded.metrics_json
                     """,
                     (
                         node_id, node_name, hostname, version, now_text, now_text,
-                        now_epoch, sent_at, remote_ip[:64], services_json, metrics_json,
+                        now_epoch, sent_at, services_json, metrics_json,
                     ),
                 )
                 conn.execute(
@@ -163,7 +189,10 @@ class FleetStore:
                 conn.close()
 
     def nodes(self, offline_after_seconds: int = 90) -> list[dict[str, Any]]:
-        threshold = max(30, min(int(offline_after_seconds), 3600))
+        try:
+            threshold = max(30, min(int(offline_after_seconds), 3600))
+        except (TypeError, ValueError):
+            threshold = 90
         now = time.time()
         with self._lock:
             conn = self._connect()
@@ -185,7 +214,6 @@ class FleetStore:
                 "last_seen": row["last_seen"],
                 "age_seconds": age,
                 "status": "online" if age <= threshold else "offline",
-                "remote_ip": row["remote_ip"],
                 "services": json.loads(row["services_json"] or "{}"),
                 "metrics": json.loads(row["metrics_json"] or "{}"),
             })
@@ -194,7 +222,10 @@ class FleetStore:
     def history(self, node_id: str, limit: int = 120) -> list[dict[str, Any]]:
         if not valid_node_id(node_id):
             return []
-        bounded = max(1, min(int(limit), 500))
+        try:
+            bounded = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            bounded = 120
         with self._lock:
             conn = self._connect()
             try:

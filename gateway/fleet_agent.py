@@ -1,7 +1,7 @@
-"""Small outbound-only heartbeat agent for a CNB MCP Gateway node.
+"""Outbound-only heartbeat agent for a CNB MCP Gateway node.
 
-The agent sends a signed heartbeat to the central Admin Web. It never accepts
-commands and never exposes a listening port.
+The agent sends signed health/metric snapshots. It never accepts commands or
+opens a listening port. Credentials are read from mounted secret files.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,12 +22,25 @@ ADMIN_URL = os.environ.get("FLEET_ADMIN_URL", "http://mcp-admin-web:8788").rstri
 AUDIT_TOKEN_FILE = "/data/audit/.mcp_token"
 
 
+def _read_secret(env_name: str, file_env_name: str) -> str:
+    value = os.environ.get(env_name, "").strip()
+    if value:
+        return value
+    secret_file = os.environ.get(file_env_name, "").strip()
+    if not secret_file:
+        return ""
+    try:
+        return Path(secret_file).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def _mcp_token() -> str:
     token = os.environ.get("MCP_TOKEN", "").strip()
     if token:
         return token
     try:
-        return open(AUDIT_TOKEN_FILE, encoding="utf-8").read().strip()
+        return Path(AUDIT_TOKEN_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -49,8 +63,35 @@ def _endpoint(control_url: str) -> str:
         raise ValueError("invalid FLEET_CONTROL_URL")
     path = parsed.path.rstrip("/")
     if path.endswith("/api/fleet/heartbeat"):
-        return control_url
+        return control_url.rstrip("/")
     return control_url.rstrip("/") + "/api/fleet/heartbeat"
+
+
+def _compact_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
+    memory = metrics.get("memory") if isinstance(metrics.get("memory"), dict) else {}
+    disks = metrics.get("disks") if isinstance(metrics.get("disks"), list) else []
+    gpu = metrics.get("gpu") if isinstance(metrics.get("gpu"), dict) else {}
+    return {
+        "cpu_percent": metrics.get("cpu_percent"),
+        "cpu_cores": metrics.get("cpu_cores"),
+        "memory": {
+            "percent": memory.get("percent"),
+            "total_mb": memory.get("total_mb"),
+            "used_mb": memory.get("used_mb"),
+        },
+        "disks": [
+            {
+                "mount": str(disk.get("mount", ""))[:80],
+                "percent": disk.get("percent"),
+                "total_gb": disk.get("total_gb"),
+                "used_gb": disk.get("used_gb"),
+            }
+            for disk in disks[:4] if isinstance(disk, dict)
+        ],
+        "process_count": metrics.get("process_count"),
+        "process_uptime_seconds": metrics.get("process_uptime_seconds"),
+        "gpu": {"available": bool(gpu.get("available"))},
+    }
 
 
 def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[bytes, dict[str, str]]:
@@ -75,7 +116,7 @@ def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[byte
             )
             candidate = internal.get("metrics")
             if isinstance(candidate, dict):
-                gateway_metrics = candidate
+                gateway_metrics = _compact_metrics(candidate)
             gateway_health.update({
                 "uptime_seconds": internal.get("uptime_seconds"),
                 "tools_registered": internal.get("tools_registered"),
@@ -88,7 +129,7 @@ def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[byte
         "node_id": node_id,
         "node_name": node_name or node_id,
         "hostname": socket.gethostname(),
-        "version": os.environ.get("MCP_IMAGE", "unknown"),
+        "version": os.environ.get("MCP_IMAGE", "source-checkout"),
         "sent_at": sent_at,
         "services": {
             "gateway": {
@@ -102,7 +143,9 @@ def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[byte
         },
         "metrics": gateway_metrics,
     }
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+    body = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
     signature = hmac.new(
         node_token.encode(), str(sent_at).encode() + b"\n" + body, hashlib.sha256
     ).hexdigest()
@@ -113,7 +156,9 @@ def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[byte
         "X-Fleet-Signature": signature,
     }
     access_id = os.environ.get("FLEET_ACCESS_CLIENT_ID", "").strip()
-    access_secret = os.environ.get("FLEET_ACCESS_CLIENT_SECRET", "").strip()
+    access_secret = _read_secret(
+        "FLEET_ACCESS_CLIENT_SECRET", "FLEET_ACCESS_CLIENT_SECRET_FILE"
+    )
     if access_id and access_secret:
         headers["CF-Access-Client-Id"] = access_id
         headers["CF-Access-Client-Secret"] = access_secret
@@ -123,10 +168,12 @@ def build_heartbeat(node_id: str, node_name: str, node_token: str) -> tuple[byte
 def send_heartbeat() -> None:
     node_id = os.environ.get("FLEET_NODE_ID", "").strip()
     node_name = os.environ.get("FLEET_NODE_NAME", "").strip()
-    node_token = os.environ.get("FLEET_NODE_TOKEN", "").strip()
+    node_token = _read_secret("FLEET_NODE_TOKEN", "FLEET_NODE_TOKEN_FILE")
     control_url = os.environ.get("FLEET_CONTROL_URL", "").strip()
-    if not node_id or not node_token or not control_url:
-        raise ValueError("FLEET_NODE_ID, FLEET_NODE_TOKEN and FLEET_CONTROL_URL are required")
+    if not node_id or len(node_token) < 32 or not control_url:
+        raise ValueError(
+            "FLEET_NODE_ID, FLEET_NODE_TOKEN_FILE and FLEET_CONTROL_URL are required"
+        )
     endpoint = _endpoint(control_url)
     body, headers = build_heartbeat(node_id, node_name, node_token)
     request = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
