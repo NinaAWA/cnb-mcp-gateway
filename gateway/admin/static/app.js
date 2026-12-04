@@ -780,7 +780,7 @@
             { key: 'received_at', label: '接收时间', render: (r) => fmtTime(r.received_at) },
             { key: 'cpu', label: 'CPU', render: (r) => r.metrics.cpu_percent === undefined ? '—' : esc(r.metrics.cpu_percent) + '%' },
             { key: 'memory', label: '内存', render: (r) => esc((r.metrics.memory || {}).percent === undefined ? '—' : (r.metrics.memory || {}).percent) + '%' },
-            { key: 'uptime', label: '运行时长', render: (r) => fmtUptime((r.metrics || {}).process_uptime_seconds) }
+            { key: 'uptime', label: '运行时长', render: (r) => (r.metrics || {}).process_uptime_seconds == null ? '—' : fmtUptime(r.metrics.process_uptime_seconds) }
           ], rows, { empty: '暂无心跳历史' });
       } catch (e) { $('#fleet-detail').textContent = '读取失败：' + e.message; }
     };

@@ -63,7 +63,7 @@ python3 - <<'PY'
 from pathlib import Path
 
 path = Path(".env")
-values = {"ADMIN_COOKIE_SECURE": "1", "ADMIN_USERNAME": "admin"}
+values = {"ADMIN_COOKIE_SECURE": "1", "CF_TUNNEL_TOKEN": "", "MCP_TUNNEL_DISABLED": "1"}
 lines = path.read_text(encoding="utf-8").splitlines()
 updated, seen = [], set()
 for line in lines:

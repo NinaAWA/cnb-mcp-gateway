@@ -97,6 +97,8 @@ export MCP_HOST_WORKSPACE="$HOST_WORKSPACE"
 export MCP_PUBLIC_BASE_URL="$PUBLIC_BASE"
 export MCP_DOCKER_SOCKET="$DOCKER_SOCKET"
 export MCP_HOST_DOCKER_CLI="$HOST_DOCKER_CLI"
+export CF_TUNNEL_TOKEN=""
+export MCP_TUNNEL_DISABLED=1
 
 python3 - <<'PY'
 import os
@@ -106,7 +108,7 @@ path = Path(".env")
 keys = (
     "FLEET_NODE_ID", "FLEET_NODE_NAME", "FLEET_CONTROL_URL",
     "FLEET_ACCESS_CLIENT_ID", "FLEET_INTERVAL_SECONDS", "MCP_HOST_WORKSPACE",
-    "MCP_PUBLIC_BASE_URL", "MCP_DOCKER_SOCKET", "MCP_HOST_DOCKER_CLI",
+    "MCP_PUBLIC_BASE_URL", "MCP_DOCKER_SOCKET", "MCP_HOST_DOCKER_CLI", "CF_TUNNEL_TOKEN", "MCP_TUNNEL_DISABLED",
 )
 values = {key: os.environ.get(key, "") for key in keys}
 if any("\n" in value or "\r" in value for value in values.values()):
@@ -131,7 +133,7 @@ os.replace(tmp, path)
 PY
 
 # Retire only the old Quick Tunnel containers owned by this Compose project.
-for old_tunnel in cnb-mcp-gateway-tunnel cnb-mcp-admin-tunnel; do
+for old_tunnel in cnb-mcp-gateway-tunnel cnb-mcp-admin-tunnel cnb-mcp-cloudflared; do
   if docker container inspect "$old_tunnel" >/dev/null 2>&1; then
     owner="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$old_tunnel")"
     [ "$owner" = "$PROJECT" ] || fail "旧隧道容器 $old_tunnel 属于项目 ${owner:-unknown}，拒绝删除"
