@@ -264,9 +264,12 @@ class TestGitGuard(unittest.TestCase):
             env = dict(os.environ, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="t@example.com",
                        GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="t@example.com")
             subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+            subprocess.run(["git", "config", "user.name", "test"], check=True, cwd=repo, env=env)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], check=True, cwd=repo, env=env)
             (repo / "a.txt").write_text("hello\n")
             run_git(["add", "a.txt"], cwd=str(repo))
-            run_git(["commit", "-m", "init"], cwd=str(repo))
+            commit_result = run_git(["commit", "-m", "init"], cwd=str(repo))
+            self.assertIn("exit=0", commit_result)
             self.assertIn("init", run_git(["log", "--oneline"], cwd=str(repo)))
             run_git(["branch", "feature"], cwd=str(repo))
             self.assertTrue((repo / ".git" / "refs" / "heads" / "feature").exists()
