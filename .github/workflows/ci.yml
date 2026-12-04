@@ -19,7 +19,7 @@ jobs:
           pip install -r docker/requirements.txt -r requirements-dev.txt
       - name: Validate deployment shell scripts
         run: |
-          bash -n scripts/deploy-docker.sh scripts/install-native.sh docker/entrypoint.sh
+          bash -n scripts/deploy-docker.sh scripts/install-native.sh scripts/deploy-fleet-node.sh docker/entrypoint.sh
       - name: Lint (syntax / undefined names)
         run: ruff check .
       - name: Tests

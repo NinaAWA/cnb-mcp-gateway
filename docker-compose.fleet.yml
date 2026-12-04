@@ -1,0 +1,50 @@
+# V1.2: optional node heartbeat agent + Cloudflare Named Tunnel.
+# Required local secret: ./secrets/cloudflare-tunnel-token (chmod 600).
+# Configure Published Hostname routes in Cloudflare:
+# mcp.<domain> -> http://mcp-gateway:8765
+# admin.<domain> -> http://mcp-admin-web:8788
+services:
+  mcp-gateway:
+    environment:
+      - MCP_TUNNEL_DISABLED=1
+  mcp-admin-web:
+    environment:
+      - ADMIN_COOKIE_SECURE=1
+      - FLEET_NODE_TOKENS=\${FLEET_NODE_TOKENS:-}
+      - FLEET_DB_PATH=\${FLEET_DB_PATH:-/data/audit/fleet.db}
+      - FLEET_OFFLINE_AFTER_SECONDS=\${FLEET_OFFLINE_AFTER_SECONDS:-90}
+  cloudflared-named:
+    image: cloudflare/cloudflared:2026.10.7
+    restart: unless-stopped
+    depends_on:
+      - mcp-gateway
+      - mcp-admin-web
+    secrets:
+      - cloudflare_tunnel_token
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
+  fleet-agent:
+    image: \${MCP_IMAGE:-ghcr.io/ninaawa/cnb-mcp-gateway-plus:v1.1.0}
+    restart: unless-stopped
+    depends_on:
+      - mcp-gateway
+      - mcp-admin-web
+    environment:
+      - FLEET_NODE_ID=\${FLEET_NODE_ID:?Set FLEET_NODE_ID}
+      - FLEET_NODE_NAME=\${FLEET_NODE_NAME:-}
+      - FLEET_NODE_TOKEN=\${FLEET_NODE_TOKEN:?Set FLEET_NODE_TOKEN}
+      - FLEET_CONTROL_URL=\${FLEET_CONTROL_URL:?Set FLEET_CONTROL_URL}
+      - FLEET_INTERVAL_SECONDS=\${FLEET_INTERVAL_SECONDS:-30}
+      - FLEET_ACCESS_CLIENT_ID=\${FLEET_ACCESS_CLIENT_ID:-}
+      - FLEET_ACCESS_CLIENT_SECRET=\${FLEET_ACCESS_CLIENT_SECRET:-}
+      - MCP_IMAGE=\${MCP_IMAGE:-unknown}
+      - GATEWAY_URL=http://mcp-gateway:8765
+      - FLEET_ADMIN_URL=http://mcp-admin-web:8788
+    volumes:
+      - audit-data:/data/audit:ro
+    command: ["python", "-m", "gateway.fleet_agent"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+secrets:
+  cloudflare_tunnel_token:
+    file: ./secrets/cloudflare-tunnel-token

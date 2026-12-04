@@ -745,9 +745,53 @@
     await load();
   }
 
+  // ------------------------------------------------------------------ 多节点舰队监控
+  async function renderFleet(alive) {
+    rootEl.innerHTML = '<div class="controls"><button class="btn primary" id="fleet-refresh">刷新节点</button>' +
+      '<span class="muted">节点通过出站 HMAC 心跳上报；中央后台不持有节点 MCP Token。</span></div>' +
+      '<div id="fleet-summary" class="grid cols-3" style="margin-top:14px"></div>' +
+      '<div class="card" style="margin-top:14px"><h3>Agent 节点</h3><div id="fleet-table"><div class="loading">正在加载…</div></div></div>' +
+      '<div class="card" style="margin-top:14px"><h3>节点详情</h3><div id="fleet-detail" class="muted">选择一个节点查看最近心跳。</div></div>';
+    const load = async () => {
+      const d = await api('/api/fleet/nodes');
+      if (!alive()) return;
+      const nodes = d.nodes || [];
+      const online = nodes.filter((n) => n.status === 'online').length;
+      $('#fleet-summary').innerHTML = kpi('节点总数', nodes.length, '已注册节点') +
+        kpi('在线节点', online, '心跳阈值 90 秒') +
+        kpi('离线节点', nodes.length - online, '超过阈值未收到心跳');
+      $('#fleet-table').innerHTML = table([
+        { key: 'node_name', label: '节点', render: (n) => '<b>' + esc(n.node_name) + '</b><div class="muted mono">' + esc(n.node_id) + '</div>' },
+        { key: 'status', label: '状态', render: (n) => statusBadge(n.status === 'online' ? 'SUCCESS' : 'FAILED') },
+        { key: 'hostname', label: '主机名' },
+        { key: 'version', label: '版本', render: (n) => tr(n.version, 42) },
+        { key: 'age_seconds', label: '最近心跳', render: (n) => esc(n.age_seconds) + ' 秒前' },
+        { key: 'services', label: '服务', render: (n) => 'MCP ' + esc((n.services.gateway || {}).status || '—') + ' · Admin ' + esc((n.services.admin || {}).status || '—') },
+        { key: 'action', label: '操作', render: (n) => '<button class="btn" data-fleet-node="' + esc(n.node_id) + '">查看历史</button>' }
+      ], nodes, { empty: '暂无节点。先配置 FLEET_NODE_TOKENS 并启动节点心跳代理。' });
+      $('[data-fleet-node]').forEach((el) => el.addEventListener('click', () => loadHistory(el.dataset.fleetNode)));
+    };
+    const loadHistory = async (nodeId) => {
+      try {
+        const d = await api('/api/fleet/nodes/' + encodeURIComponent(nodeId) + '/history?limit=30');
+        const rows = d.history || [];
+        $('#fleet-detail').innerHTML = '<p><b>' + esc(nodeId) + '</b> · 最近 ' + rows.length + ' 次心跳</p>' +
+          table([
+            { key: 'received_at', label: '接收时间', render: (r) => fmtTime(r.received_at) },
+            { key: 'cpu', label: 'CPU', render: (r) => r.metrics.cpu_percent === undefined ? '—' : esc(r.metrics.cpu_percent) + '%' },
+            { key: 'memory', label: '内存', render: (r) => esc((r.metrics.memory || {}).percent === undefined ? '—' : (r.metrics.memory || {}).percent) + '%' },
+            { key: 'uptime', label: '运行时长', render: (r) => fmtUptime((r.metrics || {}).process_uptime_seconds) }
+          ], rows, { empty: '暂无心跳历史' });
+      } catch (e) { $('#fleet-detail').textContent = '读取失败：' + e.message; }
+    };
+    $('#fleet-refresh').addEventListener('click', () => load().catch(showError));
+    await load();
+  }
+
   // ------------------------------------------------------------------ 路由
   const VIEWS = {
     dashboard: { title: '首页仪表盘', sub: '调用总量、成功率、趋势与服务器状态', render: renderDashboard },
+    fleet: { title: '多 Agent 节点', sub: '集中查看节点心跳、在线状态与资源指标', render: renderFleet },
     realtime: { title: '实时调用监控', sub: 'SSE · 只推送真实调用与任务事件', render: renderRealtime },
     calls: { title: '完整调用记录', sub: '组合筛选、排序、分页、详情与导出', render: renderCalls },
     call: { title: '调用详情', sub: '参数、结果、时间线与关联记录', render: renderCallDetail },
