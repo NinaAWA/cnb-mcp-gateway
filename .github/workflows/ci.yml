@@ -19,7 +19,9 @@ jobs:
           pip install -r docker/requirements.txt -r requirements-dev.txt
       - name: Validate deployment shell scripts
         run: |
-          bash -n scripts/deploy-docker.sh scripts/install-native.sh scripts/deploy-fleet-node.sh scripts/deploy-fleet-central.sh docker/entrypoint.sh
+          for script in scripts/deploy-docker.sh scripts/install-native.sh scripts/deploy-fleet-node.sh scripts/deploy-fleet-central.sh docker/entrypoint.sh; do
+            bash -n "$script"
+          done
       - name: Validate Docker Compose overlays
         run: |
           mkdir -p secrets

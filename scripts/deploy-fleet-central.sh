@@ -55,6 +55,7 @@ for node_id in ("agent-a", "agent-b"):
 PY
   printf '检测到现有节点密钥文件，将保留，不自动轮换。\n'
 fi
+chmod 600 secrets/cloudflare-tunnel-token secrets/fleet-node-tokens.json
 
 [ -f .env ] || cp .env.example .env
 chmod 600 .env
