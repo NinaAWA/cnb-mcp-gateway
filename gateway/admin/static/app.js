@@ -768,21 +768,33 @@
         { key: 'age_seconds', label: '最近心跳', render: (n) => esc(n.age_seconds) + ' 秒前' },
         { key: 'services', label: '服务', render: (n) => 'MCP ' + esc((n.services.gateway || {}).status || '—') + ' · Admin ' + esc((n.services.admin || {}).status || '—') },
         { key: 'action', label: '操作', render: (n) => '<button class="btn" data-fleet-node="' + esc(n.node_id) + '">查看历史</button>' }
-      ], nodes, { empty: '暂无节点。先配置 FLEET_NODE_TOKENS 并启动节点心跳代理。' });
-      $('[data-fleet-node]').forEach((el) => el.addEventListener('click', () => loadHistory(el.dataset.fleetNode)));
+      ], nodes, { empty: '暂无节点。请先在中央服务器生成节点密钥并部署 Agent 心跳代理。' });
+      $$('[data-fleet-node]').forEach((el) => el.addEventListener('click', () => loadHistory(el.dataset.fleetNode)));
     };
     const loadHistory = async (nodeId) => {
       try {
         const d = await api('/api/fleet/nodes/' + encodeURIComponent(nodeId) + '/history?limit=30');
+        if (!alive()) return;
+        const holder = $('#fleet-detail');
+        if (!holder) return;
         const rows = d.history || [];
-        $('#fleet-detail').innerHTML = '<p><b>' + esc(nodeId) + '</b> · 最近 ' + rows.length + ' 次心跳</p>' +
+        holder.innerHTML = '<p><b>' + esc(nodeId) + '</b> · 最近 ' + rows.length + ' 次心跳</p>' +
           table([
             { key: 'received_at', label: '接收时间', render: (r) => fmtTime(r.received_at) },
-            { key: 'cpu', label: 'CPU', render: (r) => r.metrics.cpu_percent === undefined ? '—' : esc(r.metrics.cpu_percent) + '%' },
-            { key: 'memory', label: '内存', render: (r) => esc((r.metrics.memory || {}).percent === undefined ? '—' : (r.metrics.memory || {}).percent) + '%' },
+            { key: 'cpu', label: 'CPU', render: (r) => r.metrics.cpu_percent == null ? '—' : esc(r.metrics.cpu_percent) + '%' },
+            { key: 'memory', label: '内存', render: (r) => (r.metrics.memory || {}).percent == null ? '—' : esc((r.metrics.memory || {}).percent) + '%' },
+            { key: 'disk', label: '磁盘', render: (r) => {
+              const disks = (r.metrics || {}).disks || [];
+              const disk = disks.find((item) => item.mount === '/') || disks[0];
+              return disk ? esc(disk.percent) + '%' : '—';
+            } },
+            { key: 'gpu', label: 'GPU', render: (r) => (r.metrics.gpu || {}).available ? '可见' : '未透传' },
             { key: 'uptime', label: '运行时长', render: (r) => (r.metrics || {}).process_uptime_seconds == null ? '—' : fmtUptime(r.metrics.process_uptime_seconds) }
           ], rows, { empty: '暂无心跳历史' });
-      } catch (e) { $('#fleet-detail').textContent = '读取失败：' + e.message; }
+      } catch (e) {
+        const holder = $('#fleet-detail');
+        if (alive() && holder) holder.textContent = '读取失败：' + e.message;
+      }
     };
     $('#fleet-refresh').addEventListener('click', () => load().catch(showError));
     await load();
