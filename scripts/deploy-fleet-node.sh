@@ -130,8 +130,14 @@ os.chmod(tmp, 0o600)
 os.replace(tmp, path)
 PY
 
-# Retire old Quick Tunnel containers without touching named data volumes.
-docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.runtime.yml rm -sf gateway-tunnel admin-tunnel >/dev/null 2>&1 || true
+# Retire only the old Quick Tunnel containers owned by this Compose project.
+for old_tunnel in cnb-mcp-gateway-tunnel cnb-mcp-admin-tunnel; do
+  if docker container inspect "$old_tunnel" >/dev/null 2>&1; then
+    owner="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$old_tunnel")"
+    [ "$owner" = "$PROJECT" ] || fail "旧隧道容器 $old_tunnel 属于项目 ${owner:-unknown}，拒绝删除"
+    docker rm -f "$old_tunnel" >/dev/null
+  fi
+done
 
 COMPOSE=(docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.fleet.yml)
 if [ "$DOCKER_OVERRIDE" = 1 ]; then

@@ -87,6 +87,7 @@ class FleetStore:
                         last_seen TEXT NOT NULL,
                         last_seen_epoch REAL NOT NULL,
                         last_sent_at INTEGER NOT NULL,
+                        remote_ip TEXT NOT NULL DEFAULT '',
                         services_json TEXT NOT NULL,
                         metrics_json TEXT NOT NULL
                     );
@@ -143,8 +144,8 @@ class FleetStore:
                     """
                     INSERT INTO fleet_nodes (
                         node_id, node_name, hostname, version, first_seen, last_seen,
-                        last_seen_epoch, last_sent_at, services_json, metrics_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_seen_epoch, last_sent_at, remote_ip, services_json, metrics_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(node_id) DO UPDATE SET
                         node_name=excluded.node_name,
                         hostname=excluded.hostname,
@@ -157,7 +158,7 @@ class FleetStore:
                     """,
                     (
                         node_id, node_name, hostname, version, now_text, now_text,
-                        now_epoch, sent_at, services_json, metrics_json,
+                        now_epoch, sent_at, "", services_json, metrics_json,
                     ),
                 )
                 conn.execute(

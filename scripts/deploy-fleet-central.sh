@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 PROJECT="cnb-mcp-central"
 fail() { printf '部署终止：%s\n' "$*" >&2; exit 1; }
-for cmd in docker python3 openssl curl; do
+for cmd in docker python3 curl; do
   command -v "$cmd" >/dev/null 2>&1 || fail "缺少命令：$cmd"
 done
 docker compose version >/dev/null 2>&1 || fail "需要 Docker Compose v2"

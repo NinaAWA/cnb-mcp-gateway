@@ -153,6 +153,12 @@ def test_fleet_agent_compacts_metrics_and_adds_access_headers(monkeypatch, tmp_p
     monkeypatch.setattr(fleet_agent, "_get_json", fake_get_json)
     body, headers = fleet_agent.build_heartbeat("agent-a", "Agent A", "b" * 64)
     payload = json.loads(body)
+    expected = hmac.new(
+        ("b" * 64).encode(),
+        headers["X-Fleet-Timestamp"].encode() + b"\n" + body,
+        hashlib.sha256,
+    ).hexdigest()
+    assert headers["X-Fleet-Signature"] == expected
     assert payload["metrics"]["cpu_percent"] == 15.5
     assert "top_processes" not in payload["metrics"]
     assert "docker" not in payload["metrics"]

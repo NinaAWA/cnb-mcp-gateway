@@ -131,7 +131,9 @@ CONFIG_WHITELIST = (
 )
 SENSITIVE_CONFIG = (
     "MCP_TOKEN", "ADMIN_PASSWORD", "ADMIN_SESSION_SECRET", "ADMIN_TOTP_SECRET",
-    "CF_TUNNEL_TOKEN", "MCP_SEARCH_TAVILY_KEY", "MCP_SEARCH_MAILTO",
+    "CF_TUNNEL_TOKEN", "FLEET_NODE_TOKENS", "FLEET_NODE_TOKENS_FILE",
+    "FLEET_NODE_TOKEN", "FLEET_NODE_TOKEN_FILE", "FLEET_ACCESS_CLIENT_SECRET",
+    "FLEET_ACCESS_CLIENT_SECRET_FILE", "MCP_SEARCH_TAVILY_KEY", "MCP_SEARCH_MAILTO",
     "MCP_SEARCH_SEARXNG_URL", "AUDIT_DB_DSN", "MCP_FILE_SIGNING_SECRET",
 )
 EDITABLE_SETTINGS = ("default_range", "page_size", "theme")
@@ -186,7 +188,7 @@ async def fleet_heartbeat(request: Request):
     signature = request.headers.get("x-fleet-signature", "")
     if not valid_node_id(node_id):
         raise HTTPException(status_code=400, detail="invalid node id")
-    if not timestamp.isdigit() or len(timestamp) > 12:
+    if not timestamp.isascii() or not timestamp.isdigit() or len(timestamp) > 12:
         raise HTTPException(status_code=401, detail="invalid signature")
     sent_at = int(timestamp)
     if sent_at <= 0 or abs(int(time.time()) - sent_at) > 90:
@@ -216,7 +218,7 @@ async def fleet_heartbeat(request: Request):
             raise HTTPException(status_code=413, detail="heartbeat too large")
     raw = bytes(body)
     expected = hmac.new(
-        secret.encode(), timestamp.encode() + b"\\n" + raw, hashlib.sha256
+        secret.encode(), timestamp.encode() + b"\n" + raw, hashlib.sha256
     ).hexdigest()
     if not hmac.compare_digest(expected, signature):
         raise HTTPException(status_code=401, detail="invalid signature")

@@ -10,7 +10,7 @@
 | Agent A | `agent-a` | `mcp-a.2004123.xyz` | `http://mcp-gateway:8765` |
 | Agent B | `agent-b` | `mcp-b.2004123.xyz` | `http://mcp-gateway:8765` |
 
-每台服务器使用自己的 remotely-managed Named Tunnel 和 Token。域名由 Cloudflare Tunnel 的 Published application route 绑定，不使用 Quick Tunnel。重启 Docker 或服务器不会重新生成 hostname。
+每台服务器使用自己的 remotely-managed Named Tunnel 和 Token。域名由 Cloudflare Tunnel 的 Published application route 绑定，不使用 Quick Tunnel。重启 Docker 或服务器不会重新生成 hostname。三台服务器都必须启用 NTP/系统时间同步；心跳签名采用 90 秒时间窗口，明显时钟偏差会导致 401。
 
 中央后台只收集节点心跳、服务健康和经过筛选的系统指标；**V1.2 不复制两台 Agent 的完整审计数据库，也不提供中央远程 shell、重启或升级命令**。每台节点的 MCP API 仍由自己的 Bearer Token / OAuth 保护。
 
