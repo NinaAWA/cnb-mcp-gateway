@@ -1,4 +1,5 @@
 name: CI
+# V1.2: compose-overlay validation and fleet heartbeat regression coverage.
 
 on:
   push:
