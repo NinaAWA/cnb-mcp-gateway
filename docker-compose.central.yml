@@ -1,0 +1,32 @@
+# Central control-plane overlay. Deploy this only on the dedicated admin server.
+# Cloudflare route: admin.2004123.xyz -> http://mcp-admin-web:8788
+services:
+  mcp-gateway:
+    environment:
+      - MCP_TUNNEL_DISABLED=1
+
+  mcp-admin-web:
+    environment:
+      - ADMIN_COOKIE_SECURE=1
+      - FLEET_NODE_TOKENS_FILE=/run/secrets/fleet_node_tokens
+      - FLEET_DB_PATH=/data/audit/fleet.db
+      - FLEET_OFFLINE_AFTER_SECONDS=90
+    secrets:
+      - fleet_node_tokens
+
+  cloudflared-central:
+    image: cloudflare/cloudflared:2026.10.7
+    user: "0:0"
+    restart: unless-stopped
+    depends_on:
+      mcp-admin-web:
+        condition: service_healthy
+    secrets:
+      - cloudflare_tunnel_token
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
+
+secrets:
+  cloudflare_tunnel_token:
+    file: ./secrets/cloudflare-tunnel-token
+  fleet_node_tokens:
+    file: ./secrets/fleet-node-tokens.json

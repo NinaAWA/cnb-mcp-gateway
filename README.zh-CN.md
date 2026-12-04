@@ -472,3 +472,8 @@ docker logs -f cnb-mcp-gateway
 ## 许可证
 
 [MIT](./LICENSE)
+
+
+## V1.2 多节点与固定域名
+
+V1.2 新增 Cloudflare Named Tunnel 部署、独立节点心跳与中央节点监控。完整部署步骤、Cloudflare route、安全配置与验收方法见 [多节点部署文档](./docs/fleet-deployment.zh-CN.md)。

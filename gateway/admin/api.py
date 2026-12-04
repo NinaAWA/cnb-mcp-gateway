@@ -39,6 +39,7 @@ from gateway.files import service as file_service
 from gateway.files.service import FileTransferError
 from gateway.monitoring.system import collect
 from gateway.tasks.store import get_task_store
+from gateway.fleet import get_fleet_store, get_node_secret, valid_node_id
 from .auth import COOKIE_NAME, get_auth
 
 BASE_DIR = Path(__file__).parent
@@ -130,7 +131,9 @@ CONFIG_WHITELIST = (
 )
 SENSITIVE_CONFIG = (
     "MCP_TOKEN", "ADMIN_PASSWORD", "ADMIN_SESSION_SECRET", "ADMIN_TOTP_SECRET",
-    "CF_TUNNEL_TOKEN", "MCP_SEARCH_TAVILY_KEY", "MCP_SEARCH_MAILTO",
+    "CF_TUNNEL_TOKEN", "FLEET_NODE_TOKENS", "FLEET_NODE_TOKENS_FILE",
+    "FLEET_NODE_TOKEN", "FLEET_NODE_TOKEN_FILE", "FLEET_ACCESS_CLIENT_SECRET",
+    "FLEET_ACCESS_CLIENT_SECRET_FILE", "MCP_SEARCH_TAVILY_KEY", "MCP_SEARCH_MAILTO",
     "MCP_SEARCH_SEARXNG_URL", "AUDIT_DB_DSN", "MCP_FILE_SIGNING_SECRET",
 )
 EDITABLE_SETTINGS = ("default_range", "page_size", "theme")
@@ -175,6 +178,82 @@ class ConfigBody(BaseModel):
 class ExportBody(BaseModel):
     fmt: str = "jsonl"
     filters: dict[str, Any] = {}
+
+
+@app.post("/api/fleet/heartbeat")
+async def fleet_heartbeat(request: Request):
+    """Receive a signed, bounded heartbeat; node secrets are never returned."""
+    node_id = request.headers.get("x-fleet-node", "")
+    timestamp = request.headers.get("x-fleet-timestamp", "")
+    signature = request.headers.get("x-fleet-signature", "")
+    if not valid_node_id(node_id):
+        raise HTTPException(status_code=400, detail="invalid node id")
+    if not timestamp.isascii() or not timestamp.isdigit() or len(timestamp) > 12:
+        raise HTTPException(status_code=401, detail="invalid signature")
+    sent_at = int(timestamp)
+    if sent_at <= 0 or abs(int(time.time()) - sent_at) > 90:
+        raise HTTPException(status_code=401, detail="heartbeat timestamp expired")
+    if len(signature) != 64:
+        raise HTTPException(status_code=401, detail="invalid signature")
+    try:
+        bytes.fromhex(signature)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="invalid signature")
+
+    secret = get_node_secret(node_id)
+    if secret is None:
+        raise HTTPException(status_code=403, detail="node is not registered")
+
+    content_length = request.headers.get("content-length", "")
+    if content_length:
+        if not content_length.isdigit():
+            raise HTTPException(status_code=400, detail="invalid content length")
+        if int(content_length) > 64_000:
+            raise HTTPException(status_code=413, detail="heartbeat too large")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 64_000:
+            raise HTTPException(status_code=413, detail="heartbeat too large")
+    raw = bytes(body)
+    expected = hmac.new(
+        secret.encode(), timestamp.encode() + b"\n" + raw, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=401, detail="invalid signature")
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict) or payload.get("node_id") != node_id:
+            raise ValueError("node identity mismatch")
+        if type(payload.get("sent_at")) is not int or payload["sent_at"] != sent_at:
+            raise ValueError("timestamp mismatch")
+        accepted = get_fleet_store().upsert_heartbeat(payload)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:160]) from exc
+    if not accepted:
+        raise HTTPException(status_code=409, detail="stale heartbeat")
+    return {"ok": True, "node_id": node_id}
+
+
+@app.get("/api/fleet/nodes")
+def fleet_nodes(session: dict = Depends(require_admin)):
+    nodes = get_fleet_store().nodes(
+        os.environ.get("FLEET_OFFLINE_AFTER_SECONDS", "90")
+    )
+    return {"nodes": nodes, "count": len(nodes)}
+
+
+@app.get("/api/fleet/nodes/{node_id}/history")
+def fleet_node_history(node_id: str, limit: int = 120,
+                       session: dict = Depends(require_admin)):
+    if not valid_node_id(node_id):
+        raise HTTPException(status_code=400, detail="invalid node id")
+    nodes = get_fleet_store().nodes(3600)
+    if not any(node["node_id"] == node_id for node in nodes):
+        raise HTTPException(status_code=404, detail="node not found")
+    return {"node_id": node_id, "history": get_fleet_store().history(node_id, limit)}
 
 
 @app.get("/healthz")

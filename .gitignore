@@ -36,3 +36,6 @@ var/lib/mcp-gateway/
 # 文件管理器回收站（可能含本地文件，只忽略不删除）
 .Trash-0/
 
+
+# Cloudflare Named Tunnel credentials (never commit)
+secrets/

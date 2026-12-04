@@ -119,6 +119,9 @@ services:
       # 后台用 MCP_TOKEN 读取网关的受保护内部指标（不能用于登录后台）
       - MCP_TOKEN=${MCP_TOKEN:-}
       - ADMIN_TRUST_PROXY=${ADMIN_TRUST_PROXY:-0}
+      - FLEET_NODE_TOKENS=${FLEET_NODE_TOKENS:-}
+      - FLEET_DB_PATH=${FLEET_DB_PATH:-/data/audit/fleet.db}
+      - FLEET_OFFLINE_AFTER_SECONDS=${FLEET_OFFLINE_AFTER_SECONDS:-90}
       - MCP_PRINT_SECRETS=${MCP_PRINT_SECRETS:-0}
     security_opt:
       - no-new-privileges:true
