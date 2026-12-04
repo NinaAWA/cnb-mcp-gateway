@@ -23,6 +23,9 @@ services:
       - cloudflare_tunnel_token
     command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
   fleet-agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
     image: \${MCP_IMAGE:-ghcr.io/ninaawa/cnb-mcp-gateway-plus:v1.1.0}
     restart: unless-stopped
     depends_on:
