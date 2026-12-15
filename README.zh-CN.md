@@ -64,33 +64,61 @@ git clone https://github.com/NinaAWA/cnb-mcp-gateway.git && cd cnb-mcp-gateway &
 域名在容器重建后会变化。在 `.env` 设置 `MCP_PUBLIC_BASE_URL`（可选 `ADMIN_PUBLIC_BASE_URL`）
 可升级为固定公网 HTTPS 地址；脚本按「固定 / 随机隧道 / 仅本机」如实标注，**不伪造公网网址**。
 
-需要**固定公网 HTTPS 入口**时设置 `MCP_PUBLIC_BASE_URL=https://mcp.example.com`，
-并在前面放 nginx 或 Cloudflare 命名隧道（见 `deploy/reverse-proxy.example.conf`），
-或填 `CF_TUNNEL_TOKEN` 并设 `MCP_TUNNEL_DISABLED=1` 后执行
-`docker compose --profile tunnel up -d`。网关端口默认只发布到 `127.0.0.1`，公网流量由隧道/反代进入。
+需要**固定公网 HTTPS 入口**（有自己的域名时推荐）时，在 Cloudflare 后台建命名隧道，
+Public Hostname 转发到 `http://mcp-gateway:8765`（后台 `http://mcp-admin-web:8788`），
+然后带上固定值跑一键部署脚本，脚本自动进入固定域名模式：
+
+```bash
+CF_TUNNEL_TOKEN=<隧道令牌> \
+MCP_PUBLIC_BASE_URL=https://cloud-mcp.example.com \
+ADMIN_PUBLIC_BASE_URL=https://cloud-admin.example.com \
+MCP_TOKEN=<固定令牌> ADMIN_PASSWORD=<固定口令> \
+bash scripts/deploy-remote.sh
+```
+
+域名和令牌都固定后，环境/容器怎么重建，agent 侧配置都不用改；部署验收会带令牌
+对固定域名真实调一次 MCP `initialize`。手动 compose 时叠加
+`docker-compose.named-tunnel.yml`（见下节）。也可以按
+`deploy/reverse-proxy.example.conf` 用 nginx 反代。网关端口默认只发布到
+`127.0.0.1`，公网流量由隧道/反代进入。
+
+### CNB 云开发环境：开机自启（固定域名）
+
+在 CNB 云原生开发环境里，把 [`examples/cnb/`](./examples/cnb/) 的模板复制到目标仓库：
+`.cnb.yml` 负责打开环境时自动部署网关并延长离线保活，密钥仓库负责注入固定的
+隧道令牌、域名与令牌。一次性设置后，日常只需打开环境，agent 直接连固定域名。
+注意 CNB 环境最长保持 18 小时、闲置会回收，关掉后需重新打开环境；
+审计/任务日志等环境内数据不跨环境保留。完整步骤见
+[`examples/cnb/README.md`](./examples/cnb/README.md)。
 
 两种方式都保留 Bearer + OAuth 2.1 PKCE/DCR、内置 Git LFS、SQLite WAL 审计，以及文件与任务日志持久卷。升级/回滚见下节；宿主机 Docker 授权需按后文显式叠加 override 文件。
 
-### 运行态 override：真实宿主工作区、宿主 Docker、两条公网隧道
+### 运行态 override：真实宿主工作区、宿主 Docker、公网隧道
 
-主 compose 的 `./workspace:/workspace` 指向部署目录下的子目录，端口也只发布到回环地址。需要让网关操作真实宿主仓库时，显式叠加 `docker-compose.runtime.yml`：
+主 compose 的 `./workspace:/workspace` 指向部署目录下的子目录，端口也只发布到回环地址。需要让网关操作真实宿主仓库时，显式叠加 `docker-compose.runtime.yml`，公网隧道再按模式二选一叠加：随机域名用 `docker-compose.quick-tunnel.yml`，固定域名用 `docker-compose.named-tunnel.yml`（不要同时叠加）。`scripts/deploy-remote.sh` 会按环境变量自动选，手动 compose 时如下：
 
 ```bash
 # 在 .env 中设置（保留已有的 MCP_TOKEN / ADMIN_PASSWORD）
-# 两个公网基址先留空，等隧道容器报出域名后再回写
+# 随机域名模式：两个公网基址先留空，等隧道容器报出域名后再回写
 MCP_HOST_WORKSPACE=/workspace
 MCP_DOCKER_SOCKET=1
 MCP_PUBLIC_BASE_URL=
 ADMIN_PUBLIC_BASE_URL=
 
 docker compose -p <项目名> -f docker-compose.yml -f docker-compose.runtime.yml \
-  up -d --force-recreate
+  -f docker-compose.quick-tunnel.yml up -d --force-recreate
 # 两条隧道各自打印自己的随机 HTTPS 域名
 docker logs <gateway-tunnel 容器名>
 docker logs <admin-tunnel 容器名>
 # 把两个域名回写 .env 后，只重建业务容器，避免隧道容器被重建导致域名变化
 docker compose -p <项目名> -f docker-compose.yml -f docker-compose.runtime.yml \
+  -f docker-compose.quick-tunnel.yml \
   up -d --force-recreate --no-deps mcp-gateway mcp-admin-web
+
+# 固定域名模式：.env 填好 CF_TUNNEL_TOKEN 与两个固定基址后，把隧道文件换掉即可，
+# 域名由 Cloudflare 后台决定，重建任何容器都不变，也无需回写/二次重建
+docker compose -p <项目名> -f docker-compose.yml -f docker-compose.runtime.yml \
+  -f docker-compose.named-tunnel.yml up -d --force-recreate
 ```
 
 override 把 `MCP_HOST_WORKSPACE` 同时挂到 `/workspace`（让 `MCP_WORKDIR` 与结构化 `git_*` 工具看到真实仓库）和 `/data/files/host-workspace`（文件工具根仍是 `/data/files`，经 `host-workspace/...` 访问同一批文件）。`MCP_FILE_ROOT` 不变，因此既有 `files-data` 卷与后台共用的 HMAC 签名密钥保持一致。文件工具仍硬禁 `.git`、`.env`、私钥与凭据目录；`run_command` 保持完整管理员权限。
@@ -283,7 +311,7 @@ Authorization: Bearer <MCP_TOKEN>
 | `AUDIT_STRICT` | `0` | `1` = 审计存储不可用时拒绝高风险工具；默认降级放行，不中断实验。 |
 | `AUDIT_RETENTION_DAYS` / `AUDIT_MAX_DB_MB` | `90` / `512` | 归档保留天数与数据库配额。 |
 | `AUDIT_BACKUP_KEEP` / `AUDIT_MAINTENANCE_INTERVAL` | `7` / `300` | 备份保留数量与维护间隔（秒）。 |
-| `MCP_TUNNEL_DISABLED` | `0` | 内置随机 quick tunnel 默认开启，部署完即可用 `https://<随机域名>.trycloudflare.com/mcp` 远程连接（域名每次重建变化）。固定入口请用 nginx 反代并设 `MCP_PUBLIC_BASE_URL`，或填 `CF_TUNNEL_TOKEN` 并把本项设为 `1` 后 `docker compose --profile tunnel up -d`；完全关闭公网入口也设为 `1` 并重建。 |
+| `MCP_TUNNEL_DISABLED` | `0` | 内置随机 quick tunnel 默认开启，部署完即可用 `https://<随机域名>.trycloudflare.com/mcp` 远程连接（域名每次重建变化）。固定入口请填 `CF_TUNNEL_TOKEN` + `MCP_PUBLIC_BASE_URL` 后跑 `scripts/deploy-remote.sh`（或叠加 `docker-compose.named-tunnel.yml` 并把本项设为 `1`），也可用 nginx 反代；完全关闭公网入口也设为 `1` 并重建。 |
 
 完整变量见 [`.env.example`](./.env.example)，部署细节见
 [部署与运维文档](./docs/admin-dashboard.zh-CN.md)。

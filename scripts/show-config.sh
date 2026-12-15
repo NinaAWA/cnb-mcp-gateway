@@ -272,11 +272,12 @@ printf '%s\n' \
   "                  （--mode docker / --mode native 可强制指定部署形态）" \
   "" \
   "[6] 升级为固定公网 HTTPS（随机隧道域名每次重建会变）" \
-  "    在 .env 设置 MCP_PUBLIC_BASE_URL=https://mcp.example.com，按" \
-  "    deploy/reverse-proxy.example.conf 配置 nginx 反代；或填" \
-  "    CF_TUNNEL_TOKEN 并设 MCP_TUNNEL_DISABLED=1，再执行" \
-  "    docker compose --profile tunnel up -d。管理网站用" \
-  "    ADMIN_PUBLIC_BASE_URL 单独指定。关闭公网入口请设" \
+  "    在 Cloudflare 后台建命名隧道，Public Hostname 转发到" \
+  "    http://mcp-gateway:8765（后台 http://mcp-admin-web:8788），" \
+  "    然后带 CF_TUNNEL_TOKEN 与 MCP_PUBLIC_BASE_URL 重跑" \
+  "    scripts/deploy-remote.sh 即自动切换固定域名模式；" \
+  "    CNB 云开发环境模板见 examples/cnb/。也可以按" \
+  "    deploy/reverse-proxy.example.conf 用 nginx 反代。关闭公网入口请设" \
   "    MCP_TUNNEL_DISABLED=1 并重建；网关是默认管理员模式，务必用强令牌。" \
   "----------------------------------------------------------------------" \
   "  警告：本块含明文 Bearer Token 与管理员口令，请勿粘贴到公开工单、日志或聊天。" \

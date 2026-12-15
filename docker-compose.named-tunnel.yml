@@ -1,0 +1,32 @@
+# 固定域名模式：一条 Cloudflare 命名隧道，同时承载网关与管理后台两个域名。
+#
+# 前置条件（在 Cloudflare Zero Trust 后台完成一次即可）：
+#   1. 创建命名隧道，复制隧道令牌，填入 .env 的 CF_TUNNEL_TOKEN
+#      （或由 scripts/deploy-remote.sh 从环境变量 / 密钥仓库注入后写入 .env）。
+#   2. 给隧道添加 Public Hostname，转发目标写 compose 服务名：
+#        cloud-mcp.example.com   -> http://mcp-gateway:8765
+#        cloud-admin.example.com -> http://mcp-admin-web:8788（后台不公开可省略）
+#   3. .env 中设置 MCP_PUBLIC_BASE_URL=https://cloud-mcp.example.com，
+#      后台公开时再设置 ADMIN_PUBLIC_BASE_URL 与 ADMIN_COOKIE_SECURE=1。
+#
+# 不要与 docker-compose.quick-tunnel.yml 同时叠加，否则随机域名入口会并存。
+#
+# 用法（与 docker-compose.runtime.yml 一起叠加）：
+#   docker compose -p mcp-gateway-v11 \
+#     -f docker-compose.yml -f docker-compose.runtime.yml \
+#     -f docker-compose.named-tunnel.yml up -d --force-recreate
+services:
+  named-tunnel:
+    image: cloudflare/cloudflared:2026.10.7
+    container_name: cnb-mcp-named-tunnel
+    restart: unless-stopped
+    depends_on:
+      - mcp-gateway
+      - mcp-admin-web
+    environment:
+      # 令牌经环境变量传入，不出现在 command 里，避免 docker inspect / ps 直接看到。
+      # cloudflared 识别 TUNNEL_TOKEN，等价于 tunnel run --token。
+      - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN:?CF_TUNNEL_TOKEN is required for the named tunnel}
+    # distroless entrypoint is cloudflared --no-autoupdate,
+    # so command contains only its subcommands.
+    command: ["tunnel", "run"]

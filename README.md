@@ -102,21 +102,54 @@ Set `MCP_PUBLIC_BASE_URL` (and optionally `ADMIN_PUBLIC_BASE_URL`) in `.env` for
 fixed public HTTPS addresses. Without them the script labels addresses as
 local-only; it never invents a public URL.
 
-For a **fixed public HTTPS entry**, set `MCP_PUBLIC_BASE_URL=https://mcp.example.com`
-and put nginx or a Cloudflare named tunnel in front (see
-`deploy/reverse-proxy.example.conf`); only `127.0.0.1` is published otherwise.
-Without it, `download_file` still returns a working link but marks it
-`link_scope=local` instead of pretending to be a public URL.
+For a **fixed public HTTPS entry** (recommended once you own a domain), create a
+Cloudflare named tunnel whose Public Hostnames forward to
+`http://mcp-gateway:8765` (admin: `http://mcp-admin-web:8788`), then run the
+one-command deploy with fixed values; it switches to named-tunnel mode
+automatically:
+
+```bash
+CF_TUNNEL_TOKEN=<tunnel-token> \
+MCP_PUBLIC_BASE_URL=https://cloud-mcp.example.com \
+ADMIN_PUBLIC_BASE_URL=https://cloud-admin.example.com \
+MCP_TOKEN=<fixed-token> ADMIN_PASSWORD=<fixed-password> \
+bash scripts/deploy-remote.sh
+```
+
+With a fixed domain and fixed token, recreating the environment or containers
+never changes the agent-side configuration; deployment verification performs a
+real authenticated MCP `initialize` against the fixed domain. For manual
+Compose, add `docker-compose.named-tunnel.yml` instead (see below). An nginx
+reverse proxy (`deploy/reverse-proxy.example.conf`) also works; only
+`127.0.0.1` is published otherwise. Without a public base URL,
+`download_file` still returns a working link but marks it `link_scope=local`
+instead of pretending to be a public URL.
+
+### CNB workspaces: auto-start on a fixed domain
+
+In a CNB cloud development workspace, copy the templates from
+[`examples/cnb/`](./examples/cnb/) into the target repository: `.cnb.yml`
+deploys the gateway when the workspace opens and extends the offline
+keep-alive, and a CNB secret repository injects the fixed tunnel token,
+domains and credentials. After the one-time setup you just open the workspace
+and the agent connects to the fixed domain. Note CNB workspaces live at most
+18 hours and are recycled when idle, and in-environment data (audit/task
+logs) does not survive recycling. Full steps:
+[`examples/cnb/README.md`](./examples/cnb/README.md) (Chinese).
 
 Both modes keep Bearer + OAuth 2.1 PKCE/DCR, built-in Git LFS, SQLite WAL audit
 and persistent volumes for files / task logs. Upgrade and rollback are below;
 optional host Docker control needs the explicit override file described below.
 
-### Runtime override: real host workspace, host Docker, two public tunnels
+### Runtime override: real host workspace, host Docker, public tunnels
 
 The stock Compose file mounts `./workspace:/workspace` (a subdirectory of the
 deployment directory) and publishes only loopback ports. When the gateway must
-operate on the real host checkout, add `docker-compose.runtime.yml` explicitly:
+operate on the real host checkout, add `docker-compose.runtime.yml` explicitly,
+plus exactly one tunnel file: `docker-compose.quick-tunnel.yml` for random
+domains or `docker-compose.named-tunnel.yml` for a fixed domain (never both).
+`scripts/deploy-remote.sh` picks automatically from the environment; manual
+Compose looks like this:
 
 ```bash
 # in .env (keep existing MCP_TOKEN / ADMIN_PASSWORD untouched; leave the two
@@ -127,14 +160,21 @@ MCP_PUBLIC_BASE_URL=
 ADMIN_PUBLIC_BASE_URL=
 
 docker compose -p <project> -f docker-compose.yml -f docker-compose.runtime.yml \
-  up -d --force-recreate
+  -f docker-compose.quick-tunnel.yml up -d --force-recreate
 # each tunnel logs its own random HTTPS domain
 docker logs <gateway-tunnel-container>
 docker logs <admin-tunnel-container>
 # write the two domains back into .env, then recreate ONLY the business containers
 # so the tunnel containers (and their already-distributed domains) stay untouched
 docker compose -p <project> -f docker-compose.yml -f docker-compose.runtime.yml \
+  -f docker-compose.quick-tunnel.yml \
   up -d --force-recreate --no-deps mcp-gateway mcp-admin-web
+
+# Fixed-domain mode: with CF_TUNNEL_TOKEN and the two fixed base URLs in .env,
+# swap the tunnel file; the domain comes from Cloudflare and never changes,
+# so there is no write-back or second recreate
+docker compose -p <project> -f docker-compose.yml -f docker-compose.runtime.yml \
+  -f docker-compose.named-tunnel.yml up -d --force-recreate
 ```
 
 The override bind-mounts `MCP_HOST_WORKSPACE` to `/workspace` (so `MCP_WORKDIR`
@@ -391,7 +431,7 @@ Example `claude_desktop_config.json`:
 | `AUDIT_DB_DSN` | (empty = SQLite WAL) | Optional PostgreSQL DSN for the `postgres` profile. |
 | `AUDIT_STRICT` | `0` | `1` rejects high-risk tools when audit storage is unavailable; default is graceful degradation. |
 | `AUDIT_RETENTION_DAYS` / `AUDIT_MAX_DB_MB` | `90` / `512` | Archive retention and DB quota. |
-| `MCP_TUNNEL_DISABLED` | `0` | Built-in random quick tunnel is on by default, so a remote agent gets a public `https://<random>.trycloudflare.com/mcp` URL right after deploy; the domain changes on recreate. For a fixed URL use an nginx reverse proxy (+ `MCP_PUBLIC_BASE_URL`), or set `CF_TUNNEL_TOKEN` and run `docker compose --profile tunnel up -d` with this set to `1`. Set to `1` to disable public ingress entirely. |
+| `MCP_TUNNEL_DISABLED` | `0` | Built-in random quick tunnel is on by default, so a remote agent gets a public `https://<random>.trycloudflare.com/mcp` URL right after deploy; the domain changes on recreate. For a fixed URL set `CF_TUNNEL_TOKEN` + `MCP_PUBLIC_BASE_URL` and run `scripts/deploy-remote.sh` (or add `docker-compose.named-tunnel.yml` with this set to `1`); an nginx reverse proxy also works. Set to `1` to disable public ingress entirely. |
 | `MCP_OAUTH_REQUIRE_PKCE` | `1` | Require OAuth S256 PKCE; set `0` only for legacy clients without a challenge. |
 | `MCP_TRUST_PROXY` / `ADMIN_TRUST_PROXY` | `0` | Trust `X-Forwarded-For` only behind a trusted reverse proxy. |
 | `MCP_GIT_EXTRA_SUBCOMMANDS` | (empty) | Extra allowed git subcommands; unknown ones are refused to block aliases. |

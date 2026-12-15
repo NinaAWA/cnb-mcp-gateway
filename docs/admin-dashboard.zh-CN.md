@@ -13,7 +13,7 @@
 | `mcp-admin-web` | `admin-web` | 宿主机 `127.0.0.1:8788` | 独立管理员账号 + 会话 Cookie |
 | `audit-storage` | `maintenance` | 无端口，定时维护共享卷 | — |
 | `cloudflared` | `cloudflared`（profile `tunnel`） | 可选 HTTPS 入口 | 由 Cloudflare 终结 TLS |
-| `gateway-tunnel` / `admin-tunnel` | `cloudflared`（`docker-compose.runtime.yml`） | 两条独立随机 HTTPS 隧道，分别转发 `mcp-gateway:8765` 与 `mcp-admin-web:8788` | 由 Cloudflare 终结 TLS，后台仍需独立登录 |
+| `gateway-tunnel` / `admin-tunnel` 或 `named-tunnel` | `cloudflared`（`docker-compose.quick-tunnel.yml` / `docker-compose.named-tunnel.yml`） | 随机模式两条独立 quick tunnel，固定模式一条命名隧道承载两个域名，分别转发 `mcp-gateway:8765` 与 `mcp-admin-web:8788` | 由 Cloudflare 终结 TLS，后台仍需独立登录 |
 | `postgres` | profile `postgres` | 可选审计后端 | `AUDIT_DB_DSN` |
 
 ```
@@ -62,21 +62,24 @@ Compose 模式下网关还会把令牌同步到共享卷 `/data/audit/.mcp_token
 `/internal/metrics`；该文件等同 `MCP_TOKEN`，请控制共享卷的访问权限。`.env` 含密钥，不要提交到仓库。
 
 固定公网 HTTPS 入口：默认已开启内置 quick tunnel，`show-config.sh` 会打印
-`https://<随机域名>.trycloudflare.com/mcp`（域名在容器重建后变化）。要固定地址，在
-`.env` 设置 `MCP_PUBLIC_BASE_URL`（可选 `ADMIN_PUBLIC_BASE_URL`），并按
-`deploy/reverse-proxy.example.conf` 配置 nginx 或 Cloudflare 命名隧道；脚本会改为打印固定公网地址。
+`https://<随机域名>.trycloudflare.com/mcp`（域名在容器重建后变化）。要固定地址，
+在 Cloudflare 后台建命名隧道（Public Hostname 转发到 `http://mcp-gateway:8765` 与
+`http://mcp-admin-web:8788`），带 `CF_TUNNEL_TOKEN`、`MCP_PUBLIC_BASE_URL`
+（可选 `ADMIN_PUBLIC_BASE_URL`）跑 `scripts/deploy-remote.sh` 即自动切换固定域名模式；
+CNB 云开发环境模板见 `examples/cnb/`。也可以按 `deploy/reverse-proxy.example.conf`
+配置 nginx 反代。
 脚本按「固定 / 随机隧道 / 仅本机」如实标注，不伪造公网网址。管理网站默认只绑 `127.0.0.1`，
 需要远程访问请按示例配置 `admin.example.com` 反代。
 
 **后台独立公网入口（远程可打开）**：`mcp-admin-web` 默认只绑宿主回环，网关容器虽然
 `EXPOSE 8788` 却没有进程监听；平台端口预览代理的是另一台机器，因此直接打开
-`127.0.0.1:8788` 一定失败。叠加 `docker-compose.runtime.yml` 后，`admin-tunnel`
+`127.0.0.1:8788` 一定失败。叠加 `docker-compose.runtime.yml` 与 `docker-compose.quick-tunnel.yml` 后，`admin-tunnel`
 容器经内部网络转发到 `mcp-admin-web:8788`，从其日志解析出的
 `https://<随机域名>.trycloudflare.com/` 即为远程可打开的后台地址。无需把
 `ADMIN_BIND_HOST` 改成 `0.0.0.0`，也不会把后台暴露到宿主所有网卡。把域名写进
 `.env` 的 `ADMIN_PUBLIC_BASE_URL` 可固定输出；未配置时 `show-config.sh` 会自动解析
 `MCP_ADMIN_TUNNEL_CONTAINER`（默认 `cnb-mcp-admin-tunnel`）日志并标注「随机公网隧道」。
-`ADMIN_COOKIE_SECURE` 保持 `0`：HTTPS 隧道下会话 cookie 仍正常回传，同时本机 HTTP 访问不受影响。
+随机隧道模式下 `ADMIN_COOKIE_SECURE` 保持 `0`，本机 HTTP 访问不受影响；固定域名模式且后台公开时，部署脚本会自动设为 `1`（此时本机 HTTP 打开后台会登录不上，改用固定 HTTPS 域名）。
 
 **审计卷验证**：网关与后台共享同一个 `audit-data` 卷（`/data/audit`），用
 `docker inspect <容器> --format '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{end}}'`
@@ -84,6 +87,7 @@ Compose 模式下网关还会把令牌同步到共享卷 `/data/audit/.mcp_token
 
 ```bash
 docker compose -p <项目名> -f docker-compose.yml -f docker-compose.runtime.yml \
+  -f docker-compose.quick-tunnel.yml \
   up -d --force-recreate --no-deps mcp-gateway mcp-admin-web
 ```
 
@@ -152,17 +156,14 @@ v1.1 侧边栏固定为五个页面：首页仪表盘、完整调用记录、后
 
 ## 6. 可选组件
 
-### HTTPS 入口（profile `tunnel`）
+### HTTPS 入口（随机 / 固定域名隧道）
 
-```bash
-# .env
-MCP_TUNNEL_DISABLED=1        # 关闭网关内置 quick tunnel，避免两个公网入口
-CF_TUNNEL_TOKEN=<命名隧道令牌>
-docker compose --profile tunnel up -d
-```
-
-quick tunnel（未设令牌）会生成随机 `https://*.trycloudflare.com` 地址。若也要把后台暴露到公网，
-请在 Cloudflare 命名隧道的 ingress 中把后台域名指向 `http://mcp-admin-web:8788`，并先完成第 3 节的安全配置。
+随机域名：叠加 `docker-compose.quick-tunnel.yml`，生成随机
+`https://*.trycloudflare.com` 地址。固定域名：`.env` 填 `CF_TUNNEL_TOKEN` 与
+`MCP_PUBLIC_BASE_URL`（后台公开再加 `ADMIN_PUBLIC_BASE_URL`、`ADMIN_COOKIE_SECURE=1`），
+叠加 `docker-compose.named-tunnel.yml`，或直接带这些变量跑 `scripts/deploy-remote.sh`。
+两种模式都要设 `MCP_TUNNEL_DISABLED=1` 关闭网关内置 quick tunnel，避免两个公网入口并存
+（runtime override 已默认设置）。后台暴露到公网前先完成第 3 节的安全配置。
 
 ### PostgreSQL 审计后端（profile `postgres`）
 

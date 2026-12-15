@@ -1,0 +1,30 @@
+# CNB 云原生开发：打开环境时自动启动 MCP 网关（固定域名模式）。
+#
+# 用法：把本文件复制到你的目标仓库根目录，改名为 .cnb.yml
+#（仓库已有 .cnb.yml 时，把下面 $: 下的 vscode 流水线合并进去）。
+# 然后按 examples/cnb/README.md 完成 Cloudflare 隧道与 CNB 密钥仓库的一次性设置。
+#
+# 效果：每次点「云原生开发」打开环境，网关自动部署到你的固定域名，
+# agent 侧的地址和令牌永远不用改。首次部署要构建镜像，需要几分钟，
+# 期间 WebIDE 已经可以正常使用（环境在 stages 执行前就可用）。
+$:
+  vscode:
+    - docker:
+        image: cnbcool/default-dev-env:latest
+      services:
+        - docker
+        - name: vscode
+          options:
+            # 离线保活：默认 10 分钟没人进 WebIDE 页面就回收环境。
+            # agent 只走 MCP、不开页面时靠这个续命，按需改（环境最长保持 18 小时）。
+            keepAliveTimeout: 4h
+      # 从 CNB 密钥仓库注入固定域名与令牌，文件格式见 mcp-gateway.env.yml.example。
+      # 换成你自己的密钥仓库地址；不要把真实令牌直接写进本文件。
+      imports:
+        - https://cnb.cool/<your-secret-repo>/-/blob/main/mcp-gateway.env.yml
+      stages:
+        - name: 启动 MCP 网关（固定域名）
+          script: |
+            curl -fsSL --retry 3 https://raw.githubusercontent.com/NinaAWA/cnb-mcp-gateway/main/scripts/deploy-remote.sh -o /tmp/cnb-mcp-deploy.sh
+            bash -n /tmp/cnb-mcp-deploy.sh
+            bash /tmp/cnb-mcp-deploy.sh

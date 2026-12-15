@@ -132,14 +132,62 @@ def test_safe_deploy_refuses_foreign_container_and_never_deletes():
 def test_cloudflared_uses_official_image_and_rejects_html_payloads():
     dockerfile = _text("docker/Dockerfile")
     runtime = _text("docker-compose.runtime.yml")
+    quick = _text("docker-compose.quick-tunnel.yml")
+    named = _text("docker-compose.named-tunnel.yml")
     assert "FROM cloudflare/cloudflared:2026.10.7 AS cloudflared-bin" in dockerfile
     assert "COPY --from=cloudflared-bin /usr/local/bin/cloudflared" in dockerfile
     assert "7f454c46" in dockerfile, "必须校验 ELF 文件头"
     assert "/usr/local/bin/cloudflared --version" in dockerfile
     assert "curl -sSL -o /usr/local/bin/cloudflared" not in dockerfile
-    assert runtime.count("image: cloudflare/cloudflared:2026.10.7") == 2
-    assert 'command: ["tunnel", "--url", "http://mcp-gateway:8765"]' in runtime
-    assert 'command: ["tunnel", "--url", "http://mcp-admin-web:8788"]' in runtime
+    # 隧道已从 runtime 拆出：随机/固定二选一叠加，不能同时存在两个公网入口。
+    assert "cloudflared" not in runtime.split("services:")[-1]
+    assert quick.count("image: cloudflare/cloudflared:2026.10.7") == 2
+    assert 'command: ["tunnel", "--url", "http://mcp-gateway:8765"]' in quick
+    assert 'command: ["tunnel", "--url", "http://mcp-admin-web:8788"]' in quick
+    assert named.count("image: cloudflare/cloudflared:2026.10.7") == 1
+    assert 'command: ["tunnel", "run"]' in named
+    # 命名隧道令牌经环境变量传入，不出现在 command 里。
+    assert "TUNNEL_TOKEN=${CF_TUNNEL_TOKEN:?" in named
+    assert '"--token"' not in named
+
+
+def test_remote_deploy_named_tunnel_mode_is_fixed_and_verified():
+    script = _text("scripts/deploy-remote.sh")
+    # 固定域名模式由 CF_TUNNEL_TOKEN + MCP_PUBLIC_BASE_URL 触发，缺一报错。
+    assert "MODE='named'" in script
+    assert "docker-compose.named-tunnel.yml" in script
+    assert "docker-compose.quick-tunnel.yml" in script
+    assert "缺少 CF_TUNNEL_TOKEN" in script
+    assert "缺少 MCP_PUBLIC_BASE_URL" in script
+    # 上次随机模式写回的 trycloudflare 地址不能误触发固定模式。
+    assert 'case "$MCP_PUBLIC_BASE_URL" in *".trycloudflare.com"*)' in script
+    # 固定模式启动前写好 .env，且验收包含带令牌的真实 MCP initialize。
+    assert "write_env" in script
+    assert '"method":"initialize"' in script
+    assert "serverInfo" in script
+    # CNB 环境部署目录默认不在 /workspace，避免污染目标仓库。
+    assert '[ "${CNB:-}" = "true" ]' in script
+    assert "$HOME/.local/share/mcp-gateway-v11" in script
+    # 密钥不进命令行参数：.env 写入经环境变量传值。
+    assert "os.environ[key]" in script
+
+
+def test_cnb_workspace_template_autostarts_with_fixed_secrets():
+    cnb = _text("examples/cnb/cnb.yml.example")
+    assert "keepAliveTimeout: 4h" in cnb, "CNB 默认 10 分钟回收，必须延长离线保活"
+    assert "imports:" in cnb, "固定密钥应从 CNB 密钥仓库注入"
+    assert "deploy-remote.sh" in cnb
+    assert "- docker" in cnb and "name: vscode" in cnb
+    secret = _text("examples/cnb/mcp-gateway.env.yml.example")
+    for key in ("CF_TUNNEL_TOKEN", "MCP_PUBLIC_BASE_URL", "ADMIN_PUBLIC_BASE_URL",
+                "MCP_TOKEN", "ADMIN_PASSWORD"):
+        assert key in secret, key
+    assert "ghp_" not in secret
+    assert "replace-with" in secret, "模板只能放占位符，不能放真实密钥"
+    readme = _text("examples/cnb/README.md")
+    assert "http://mcp-gateway:8765" in readme
+    assert "http://mcp-admin-web:8788" in readme
+    assert "18 小时" in readme, "必须说明 CNB 环境最长保持时间"
 
 
 def test_remote_deploy_preflight_happens_before_removing_old_containers():
