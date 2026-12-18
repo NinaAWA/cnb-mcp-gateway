@@ -105,6 +105,10 @@ SEARCH_VARS=(
   MCP_PUBLIC_BASE_URL
   MCP_DOCKER_SOCKET
   MCP_FILE_SIGNING_SECRET
+  MCP_OAUTH_ENABLED
+  MCP_OAUTH_DISABLED_HOSTS
+  MCP_PATH_TOKEN_EPOCH
+  MCP_ALLOW_MASTER_PATH_TOKEN
 )
 for name in "${SEARCH_VARS[@]}"; do
   value="${!name:-}"
@@ -182,7 +186,7 @@ EOF
 chmod 600 /app/.env
 
 echo "[entrypoint] 启动 MCP server @ $BIND:$PORT"
-uvicorn server:app --host "$BIND" --port "$PORT" --log-level info &
+uvicorn server:app --host "$BIND" --port "$PORT" --log-level info --no-access-log &
 SERVER_PID=$!
 
 if [ "${MCP_TUNNEL_DISABLED:-0}" = "1" ]; then

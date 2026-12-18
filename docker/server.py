@@ -230,6 +230,31 @@ TOKEN_TTL = 60 * 60 * 24 * 30
 # 默认强制 PKCE：某些老客户端不发 code_challenge 时可显式设为 0 兼容。
 REQUIRE_PKCE = _env_bool("MCP_OAUTH_REQUIRE_PKCE", True)
 MAX_DCR_URIS = 10
+# OAuth 总开关与按 Host 禁用列表：OAuth 发现是按域名（Origin）生效的，
+# 同域名根路径 /.well-known/* 只要广告 OAuth，主动发现型客户端（如
+# Gemini 自定义 MCP 连接器）就会被导向授权页，路径级 404 会按
+# RFC 9728 回退到根路径元数据、根本拦不住。给路径令牌入口单独一个
+# 子域名并列入禁用列表，该 Host 上全部 OAuth 发现/端点回 404，
+# 原域名 OAuth 与 Bearer 不受影响。
+OAUTH_ENABLED = _env_bool("MCP_OAUTH_ENABLED", True)
+OAUTH_DISABLED_HOSTS = {
+    h.strip().lower().split(":", 1)[0]
+    for h in os.environ.get("MCP_OAUTH_DISABLED_HOSTS", "").split(",")
+    if h.strip()
+}
+# 路径令牌用主令牌域分离派生（不把主令牌本身放进 URL）；调大 epoch
+# 可单独轮换路径入口。过渡期默认仍兼容 /<MCP_TOKEN>/mcp，迁移后设 0。
+PATH_TOKEN_EPOCH = os.environ.get("MCP_PATH_TOKEN_EPOCH", "1").strip() or "1"
+ALLOW_MASTER_PATH_TOKEN = _env_bool("MCP_ALLOW_MASTER_PATH_TOKEN", True)
+
+
+def _derived_path_token() -> str:
+    digest = hmac.new(
+        TOKEN.encode(),
+        f"cnb-mcp-gateway/path-token/v1:{PATH_TOKEN_EPOCH}".encode(),
+        hashlib.sha256,
+    ).digest()[:24]
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
 def _prune_oauth_state() -> None:
@@ -271,6 +296,8 @@ def _signed_token_valid(candidate: str) -> bool:
     parts = candidate.split(".")
     if len(parts) != 3 or parts[0] != "v1":
         return False
+    if not parts[1].isdigit() or parts[1].startswith("0"):
+        return False
     try:
         expires = int(parts[1])
     except ValueError:
@@ -280,17 +307,38 @@ def _signed_token_valid(candidate: str) -> bool:
     return hmac.compare_digest(parts[2], _oauth_token_signature(expires))
 
 
-def _path_token_target(path: str) -> str | None:
-    """路径令牌入口：/<MCP_TOKEN>/mcp -> /mcp，其余返回 None。
+def _oauth_disabled_for_host(host: str) -> bool:
+    if not OAUTH_ENABLED:
+        return True
+    bare = (host or "").strip().lower().split(":", 1)[0]
+    return bool(bare and bare in OAUTH_DISABLED_HOSTS)
 
-    给不支持自定义请求头、也不想走 OAuth 的客户端用：把固定主令牌放进
-    URL 路径，配置一次永久有效，重启 / 重建环境都不用重新授权。
-    注意 URL 会进浏览器历史与各级访问日志，只适合自己掌控的客户端；
-    令牌泄露时轮换主令牌即可同时吊销路径入口与全部 OAuth 令牌。
+
+def _is_oauth_endpoint(path: str) -> bool:
+    norm = path.rstrip("/") or "/"
+    if norm in ("/authorize", "/token", "/register"):
+        return True
+    return path.startswith((
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ))
+
+
+def _path_token_target(path: str) -> str | None:
+    """路径令牌入口：/<派生路径令牌>/mcp -> /mcp，其余返回 None。
+
+    给不支持自定义请求头、也不想走 OAuth 的客户端用：URL 里放的是
+    主令牌域分离派生的 32 位令牌（过渡期兼容主令牌本身），配置一次
+    永久有效，重启 / 重建环境不用重新授权。派生令牌泄露无法反推
+    主令牌，调大 MCP_PATH_TOKEN_EPOCH 即可单独轮换。
     """
-    parts = path.split("/")
+    norm = path[:-1] if path.endswith("/mcp/") else path
+    parts = norm.split("/")
     if len(parts) == 3 and parts[0] == "" and parts[2] == "mcp" and parts[1]:
-        if hmac.compare_digest(parts[1], TOKEN):
+        if hmac.compare_digest(parts[1], _derived_path_token()):
+            return "/mcp"
+        if ALLOW_MASTER_PATH_TOKEN and hmac.compare_digest(parts[1], TOKEN):
             return "/mcp"
     return None
 
@@ -303,12 +351,24 @@ def _is_path_token_discovery(path: str) -> bool:
     本身即凭据、无需 OAuth，应明确回 404 让客户端直接用 URL 连接。
     只看路径形状、不校验令牌，避免变成令牌有效性 oracle。
     """
+    norm = path[:-1] if path.endswith("/mcp/") else path
     for prefix in ("/.well-known/oauth-protected-resource/",
-                   "/.well-known/oauth-authorization-server/"):
-        if path.startswith(prefix):
-            rest = path[len(prefix):].split("/")
+                   "/.well-known/oauth-authorization-server/",
+                   "/.well-known/openid-configuration/"):
+        if norm.startswith(prefix):
+            rest = norm[len(prefix):].split("/")
             return len(rest) == 2 and bool(rest[0]) and rest[1] == "mcp"
     return False
+
+
+def _redact_denied_path(path: str) -> str:
+    """审计日志脱敏：任何形态的路径令牌（含尾随斜杠/探测变形）都不落盘。"""
+    out = path.replace(TOKEN, "<token>").replace(_derived_path_token(), "<path_token>")
+    if re.match(r"^/[^/]+/mcp/?$", out) and out not in ("/mcp", "/mcp/"):
+        return "/<token>/mcp"
+    if out.startswith("/.well-known/"):
+        return re.sub(r"^(/.well-known/[^/]+/)[^/]+(/mcp/?)$", r"\1<token>\2", out)
+    return out
 
 
 def _token_valid(candidate: str) -> bool:
@@ -3125,7 +3185,26 @@ class BearerAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http":
             path = scope.get("path", "")
-            if _is_path_token_discovery(path):
+            req_headers = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in scope.get("headers", [])
+            }
+            oauth_disabled = _oauth_disabled_for_host(req_headers.get("host", ""))
+            if oauth_disabled and _is_oauth_endpoint(path):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 404,
+                        "headers": [(b"content-type", b"application/json")],
+                    }
+                )
+                await send(
+                    {"type": "http.response.body",
+                     "body": b'{"error":"oauth_disabled"}'}
+                )
+                return
+            if (_is_path_token_discovery(path)
+                    or path.rstrip("/") == "/.well-known/openid-configuration"):
                 await send(
                     {
                         "type": "http.response.start",
@@ -3157,14 +3236,20 @@ class BearerAuthMiddleware:
                 raw = headers.get("authorization", "")
                 candidate = raw[7:].strip() if raw.startswith("Bearer ") else ""
                 if not _token_valid(candidate):
-                    # 疑似路径令牌的请求只记形状，不把候选令牌写进审计日志。
-                    shown = "/<token>/mcp" if path.endswith("/mcp") and path != "/mcp" else path
-                    audit(f"AUTH DENIED path={shown}")
+                    audit(f"AUTH DENIED path={_redact_denied_path(path)}")
+                    resp_headers = [(b"content-type", b"application/json")]
+                    if not oauth_disabled and path == "/mcp":
+                        host = req_headers.get("host", f"127.0.0.1:{PORT}")
+                        prm = f"https://{host}/.well-known/oauth-protected-resource/mcp"
+                        resp_headers.append(
+                            (b"www-authenticate",
+                             f'Bearer resource_metadata="{prm}"'.encode())
+                        )
                     await send(
                         {
                             "type": "http.response.start",
                             "status": 401,
-                            "headers": [(b"content-type", b"application/json")],
+                            "headers": resp_headers,
                         }
                     )
                     await send(
@@ -3225,4 +3310,5 @@ if __name__ == "__main__":
     import uvicorn
 
     audit(f"START bind={BIND} port={PORT} allowlist={ALLOWED_PREFIXES or 'ALL'}")
-    uvicorn.run(app, host=BIND, port=PORT, log_level="info")
+    # access log 会明文打印路径令牌 URL，必须关；审计走 audit.log。
+    uvicorn.run(app, host=BIND, port=PORT, log_level="info", access_log=False)

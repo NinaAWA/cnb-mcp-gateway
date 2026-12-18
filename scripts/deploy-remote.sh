@@ -165,6 +165,9 @@ if [ "$MODE" = named ]; then
   [ -z "$ADMIN_PUBLIC_BASE_URL" ] || export ADMIN_COOKIE_SECURE=1
   keys=(CF_TUNNEL_TOKEN MCP_PUBLIC_BASE_URL ADMIN_PUBLIC_BASE_URL MCP_TUNNEL_DISABLED)
   [ -z "${ADMIN_COOKIE_SECURE:-}" ] || keys+=(ADMIN_COOKIE_SECURE)
+  for k in MCP_OAUTH_ENABLED MCP_OAUTH_DISABLED_HOSTS MCP_PATH_TOKEN_EPOCH MCP_ALLOW_MASTER_PATH_TOKEN; do
+    [ -z "${!k:-}" ] || keys+=("$k")
+  done
   # 固定令牌/口令（来自密钥仓库等）一并落盘；未提供则保留 .env 现值，
   # 仍为空时由 entrypoint 首次启动生成并持久化在数据卷。
   [ -z "${MCP_TOKEN:-}" ] || { export MCP_TOKEN; keys+=(MCP_TOKEN); }

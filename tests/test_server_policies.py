@@ -26,7 +26,8 @@ WANTED = {
     "_normalize", "_classify", "CATASTROPHIC_PATTERNS", "DESTRUCTIVE_PATTERNS",
     "_prefix_allowed", "_redirect_allowed", "_token_valid", "_prune_oauth_state",
     "_oauth_token_signature", "_issue_access_token", "_signed_token_valid",
-    "_path_token_target", "_is_path_token_discovery",
+    "_path_token_target", "_is_path_token_discovery", "_derived_path_token",
+    "_oauth_disabled_for_host", "_is_oauth_endpoint", "_redact_denied_path",
     "TOKEN_TTL",
 }
 
@@ -47,6 +48,8 @@ def _load_policies():
         "hashlib": hashlib, "base64": base64,
         "TOKEN": "unit-test-token", "DENY_PREFIXES": [], "REQUIRE_CONFIRM": [],
         "ALLOWED_PREFIXES": [], "ISSUED_TOKENS": {}, "AUTH_CODES": {},
+        "OAUTH_ENABLED": True, "OAUTH_DISABLED_HOSTS": set(),
+        "PATH_TOKEN_EPOCH": "1", "ALLOW_MASTER_PATH_TOKEN": True,
     }
     exec(compile("\n".join(chunks), "server-policies", "exec"), namespace)  # noqa: S102
     return namespace
@@ -156,6 +159,37 @@ class TestOAuthPolicies(unittest.TestCase):
         self.assertFalse(is_disc("/.well-known/oauth-protected-resource/mcp"))
         self.assertFalse(is_disc("/.well-known/oauth-protected-resource/abc/other"))
         self.assertFalse(is_disc("/abc/mcp"))
+
+    def test_derived_path_token_and_trailing_slash(self):
+        pt = NS["_derived_path_token"]()
+        self.assertEqual(len(pt), 32)
+        self.assertNotEqual(pt, NS["TOKEN"])
+        self.assertEqual(NS["_path_token_target"](f"/{pt}/mcp"), "/mcp")
+        self.assertEqual(NS["_path_token_target"](f"/{pt}/mcp/"), "/mcp")
+        self.assertTrue(NS["_is_path_token_discovery"](
+            f"/.well-known/oauth-protected-resource/{pt}/mcp/"))
+        self.assertTrue(NS["_is_path_token_discovery"](
+            f"/.well-known/openid-configuration/{pt}/mcp"))
+        tok, _ = NS["_issue_access_token"]()
+        head, exp, sig = tok.split(".")
+        self.assertFalse(NS["_token_valid"](f"{head}.+{exp}.{sig}"))
+        self.assertFalse(NS["_token_valid"](f"{head}.0{exp}.{sig}"))
+
+    def test_oauth_disabled_host_and_path_redaction(self):
+        NS["OAUTH_DISABLED_HOSTS"] = {"mcp-direct.example.com"}
+        try:
+            self.assertTrue(NS["_oauth_disabled_for_host"]("mcp-direct.example.com"))
+            self.assertTrue(NS["_oauth_disabled_for_host"]("mcp-direct.example.com:443"))
+            self.assertFalse(NS["_oauth_disabled_for_host"]("cloud-mcp.example.com"))
+            self.assertTrue(NS["_is_oauth_endpoint"]("/.well-known/oauth-protected-resource"))
+            self.assertTrue(NS["_is_oauth_endpoint"]("/.well-known/openid-configuration"))
+            self.assertTrue(NS["_is_oauth_endpoint"]("/authorize"))
+            self.assertFalse(NS["_is_oauth_endpoint"]("/mcp"))
+        finally:
+            NS["OAUTH_DISABLED_HOSTS"] = set()
+        redacted = NS["_redact_denied_path"](
+            f"/.well-known/oauth-protected-resource/{NS['TOKEN']}/mcp/")
+        self.assertNotIn(NS["TOKEN"], redacted)
 
     def test_oauth_state_pruning(self):
         NS["AUTH_CODES"]["expired"] = {"expires": time.time() - 1}

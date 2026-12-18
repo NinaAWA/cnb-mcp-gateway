@@ -216,6 +216,18 @@ else
   ENTRY_NOTE="默认只把端口发布到 127.0.0.1；如需公网 HTTPS，见下方 [6]。"
 fi
 MCP_URL="${BASE}/mcp"
+# 派生路径令牌（与 docker/server.py _derived_path_token 同算法）：
+# HMAC-SHA256(MCP_TOKEN, "cnb-mcp-gateway/path-token/v1:<epoch>") 前 24 字节
+# URL-safe base64。路径入口优先用无 OAuth 子域名（MCP_OAUTH_DISABLED_HOSTS
+# 第一项），否则同域名主动发现型客户端仍可能跳 OAuth 授权页。
+PATH_EPOCH="$(setting MCP_PATH_TOKEN_EPOCH 1)"
+PATH_TOKEN="$(printf %s "cnb-mcp-gateway/path-token/v1:${PATH_EPOCH}" | openssl dgst -sha256 -hmac "$TOKEN" -binary | head -c 24 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+DISABLED_HOSTS="$(setting MCP_OAUTH_DISABLED_HOSTS '')"
+if [ -n "$DISABLED_HOSTS" ]; then
+  PATH_BASE="https://$(printf %s "$DISABLED_HOSTS" | cut -d, -f1 | tr -d ' ')"
+else
+  PATH_BASE="$BASE"
+fi
 
 if [ -n "$ADMIN_PUBLIC" ]; then
   ADMIN_URL="${ADMIN_PUBLIC%/}/"
@@ -257,7 +269,7 @@ printf '%s\n' \
   "" \
   "[2] MCP 服务地址  $MCP_URL" \
   "    Bearer Token  $TOKEN" \
-  "    路径令牌地址  ${BASE}/${TOKEN}/mcp（免 OAuth/请求头，URL 含令牌勿外传）" \
+  "    路径令牌地址  ${PATH_BASE}/${PATH_TOKEN}/mcp（免 OAuth/请求头，勿外传）" \
   "    健康检查      http://127.0.0.1:${MCP_PORT_NUM}/health" \
   "" \
   "[3] MCP 客户端配置（可直接复制）" \

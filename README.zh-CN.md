@@ -152,7 +152,7 @@ override 同时挂载 `/var/run/docker.sock` 与宿主静态 `docker` CLI，权�
 
 - **通用 MCP**：支持所有会说 MCP 的客户端：
   - **Bearer 直连（最简单）**：向 `/mcp` 发送 `Authorization: Bearer <MCP_TOKEN>`，无需 OAuth 往返。适用于 Claude Desktop / Cursor / VS Code / 各类 SDK。
-  - **路径令牌**：`https://<host>/<MCP_TOKEN>/mcp`，给不支持自定义请求头的客户端用，配置一次永久有效、重启不用重新授权；但 URL 本身含令牌，会进浏览器历史与访问日志，只适合自己掌控的客户端，勿外传。
+  - **路径令牌**：`https://<host>/<派生路径令牌>/mcp`（`scripts/show-config.sh` 打印），给不支持自定义请求头的客户端用，配置一次永久有效、重启不用重新授权。注意 OAuth 发现按域名生效：同域名根路径 `/.well-known/*` 广告 OAuth 时，主动发现型客户端（如 Gemini 连接器）仍会跳授权页——给路径令牌单独一个子域名并设 `MCP_OAUTH_DISABLED_HOSTS=<该域名>`，该域名全部 OAuth 发现/端点回 404，原域名 OAuth/Bearer 不受影响。URL 含派生令牌（非主令牌），仍勿外传。
   - **OAuth 2.1（PKCE + DCR）**：给只支持 OAuth 的客户端（如 ChatGPT 连接器）用。默认强制 S256 PKCE；`redirect_uri` 必须与 DCR 注册值精确一致，未注册客户端只接受 HTTPS 或本机回环 HTTP（自定义 scheme 需先 `/register` 注册），避免授权码被重定向到任意地址。
 - **远程管理工具集（灵感来自 Remote Desktop Commander，但适配 Linux）**——真正像 RDC 一样跑实验、配环境、看数据与图片：
   - `run_command` —— 执行 shell 命令（默认**开放**；破坏性命令需要 `confirm=true`；毁灭级命令被安全网**硬禁止**）。

@@ -249,10 +249,15 @@ audit log.
 - **Universal MCP** — works with every client that speaks MCP:
   - **Bearer direct** (simplest): send `Authorization: Bearer <MCP_TOKEN>` to
     `/mcp`. No OAuth round-trip needed. Claude Desktop / Cursor / VS Code / SDKs.
-  - **Path token**: `https://<host>/<MCP_TOKEN>/mcp` for clients that cannot
-    set custom headers — configure once, survives restarts, no re-authorization.
-    The URL itself carries the token (browser history, access logs), so only
-    use it in clients you control and never share it.
+  - **Path token**: `https://<host>/<derived-path-token>/mcp` (printed by
+    `scripts/show-config.sh`) for clients that cannot set custom headers —
+    configure once, survives restarts, no re-authorization. OAuth discovery
+    is per-origin: if the same host advertises OAuth at `/.well-known/*`,
+    proactive-discovery clients (e.g. Gemini connectors) still jump to the
+    authorize page. Give the path token its own subdomain and set
+    `MCP_OAUTH_DISABLED_HOSTS=<that-host>` so all OAuth discovery/endpoints
+    404 there, while OAuth/Bearer on the main host stay untouched. The URL
+    carries a derived token (not the master token); still never share it.
   - **OAuth 2.1 (PKCE + DCR)** for clients that only support OAuth (e.g. ChatGPT
     connectors). S256 PKCE is required by default; `redirect_uri` must match the
     DCR registration, and unregistered clients may only use HTTPS or loopback HTTP
