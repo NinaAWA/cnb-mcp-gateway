@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import ast
+import base64
+import hashlib
 import hmac
 import re
 import sys
@@ -23,6 +25,8 @@ TREE = ast.parse(SOURCE)
 WANTED = {
     "_normalize", "_classify", "CATASTROPHIC_PATTERNS", "DESTRUCTIVE_PATTERNS",
     "_prefix_allowed", "_redirect_allowed", "_token_valid", "_prune_oauth_state",
+    "_oauth_token_signature", "_issue_access_token", "_signed_token_valid",
+    "TOKEN_TTL",
 }
 
 
@@ -39,6 +43,7 @@ def _load_policies():
             chunks.append(ast.get_source_segment(SOURCE, node))
     namespace = {
         "re": re, "time": time, "hmac": hmac, "urllib": urllib,
+        "hashlib": hashlib, "base64": base64,
         "TOKEN": "unit-test-token", "DENY_PREFIXES": [], "REQUIRE_CONFIRM": [],
         "ALLOWED_PREFIXES": [], "ISSUED_TOKENS": {}, "AUTH_CODES": {},
     }
@@ -111,6 +116,26 @@ class TestOAuthPolicies(unittest.TestCase):
         NS["ISSUED_TOKENS"]["fresh"] = time.time() + 60
         self.assertTrue(valid("fresh"))
         NS["ISSUED_TOKENS"].clear()
+
+    def test_stateless_signed_token_survives_restart(self):
+        # 签发后清空全部内存状态（模拟容器重启 / 环境重建），令牌仍应有效。
+        tok, expires_in = NS["_issue_access_token"]()
+        self.assertGreater(expires_in, 0)
+        NS["ISSUED_TOKENS"].clear()
+        NS["AUTH_CODES"].clear()
+        self.assertTrue(NS["_token_valid"](tok))
+        # 同一天重复授权拿到同一个令牌（固定授权码）。
+        tok2, _ = NS["_issue_access_token"]()
+        self.assertEqual(tok, tok2)
+        # 篡改签名 / 过期时间、伪造格式都不通过。
+        head, exp, sig = tok.split(".")
+        self.assertFalse(NS["_token_valid"](f"{head}.{exp}.{'A' * len(sig)}"))
+        self.assertFalse(NS["_token_valid"](f"{head}.{int(exp) + 86400}.{sig}"))
+        past = int(time.time()) - 86400
+        expired = f"v1.{past}.{NS['_oauth_token_signature'](past)}"
+        self.assertFalse(NS["_token_valid"](expired))
+        self.assertFalse(NS["_token_valid"]("v1.notanint.abc"))
+        self.assertFalse(NS["_token_valid"]("v2.123.abc"))
 
     def test_oauth_state_pruning(self):
         NS["AUTH_CODES"]["expired"] = {"expires": time.time() - 1}

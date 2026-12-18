@@ -221,6 +221,8 @@ if not TOKEN:
 # ---------------------------------------------------------------------------
 
 AUTH_CODES: dict = {}   # code -> {expires, redirect_uri, challenge, method, fallback}
+# 旧版随机 access_token 的内存表，仅作兼容保留；新签发的令牌是无状态签名令牌
+# （见 _issue_access_token），不依赖此表，容器重启 / 环境重建后依然有效。
 ISSUED_TOKENS: dict = {}  # access_token -> 过期时间戳（不再是无过期、只增不删的集合）
 CLIENTS: dict = {}      # client_id -> {"redirect_uris": [...]}（DCR 注册信息）
 CODE_TTL = 600
@@ -241,10 +243,49 @@ def _prune_oauth_state() -> None:
             ISSUED_TOKENS.pop(token, None)
 
 
+def _oauth_token_signature(expires: int) -> str:
+    """用主令牌派生签名密钥，对过期时间做 HMAC。
+
+    主令牌不变则签名不变：网关重启、CNB 环境重建后，旧连接器手里的
+    OAuth 令牌仍可验签通过，不必每次重新授权。轮换主令牌即吊销全部
+    已签发令牌。签名密钥经域分离派生，令牌本身不泄露主令牌。
+    """
+    key = hmac.new(TOKEN.encode(), b"cnb-mcp-gateway/oauth-access/v1",
+                   hashlib.sha256).digest()
+    sig = hmac.new(key, f"exp={expires}".encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+
+
+def _issue_access_token(now: float | None = None) -> tuple[str, int]:
+    """签发无状态 OAuth access_token，返回 (token, expires_in 秒)。
+
+    过期时间按天取整：同一天内重复授权拿到同一个令牌（固定授权码），
+    有效期约 TOKEN_TTL。验证只需主令牌，不查任何服务端状态。
+    """
+    now = time.time() if now is None else now
+    expires = int((now + TOKEN_TTL) // 86400) * 86400
+    return f"v1.{expires}.{_oauth_token_signature(expires)}", expires - int(now)
+
+
+def _signed_token_valid(candidate: str) -> bool:
+    parts = candidate.split(".")
+    if len(parts) != 3 or parts[0] != "v1":
+        return False
+    try:
+        expires = int(parts[1])
+    except ValueError:
+        return False
+    if expires < time.time():
+        return False
+    return hmac.compare_digest(parts[2], _oauth_token_signature(expires))
+
+
 def _token_valid(candidate: str) -> bool:
     if not candidate:
         return False
     if hmac.compare_digest(candidate, TOKEN):
+        return True
+    if _signed_token_valid(candidate):
         return True
     expires = ISSUED_TOKENS.get(candidate)
     if expires is None:
@@ -452,11 +493,10 @@ async def token_endpoint(request):
         if not hmac.compare_digest(calc, rec["challenge"]):
             return JSONResponse({"error": "invalid_grant"}, status_code=400)
     _prune_oauth_state()
-    tok = secrets.token_urlsafe(32)
-    ISSUED_TOKENS[tok] = time.time() + TOKEN_TTL
-    audit("TOKEN ISSUED")
+    tok, expires_in = _issue_access_token()
+    audit("TOKEN ISSUED (stateless signed)")
     return JSONResponse(
-        {"access_token": tok, "token_type": "Bearer", "expires_in": TOKEN_TTL}
+        {"access_token": tok, "token_type": "Bearer", "expires_in": expires_in}
     )
 
 
