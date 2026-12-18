@@ -280,6 +280,21 @@ def _signed_token_valid(candidate: str) -> bool:
     return hmac.compare_digest(parts[2], _oauth_token_signature(expires))
 
 
+def _path_token_target(path: str) -> str | None:
+    """路径令牌入口：/<MCP_TOKEN>/mcp -> /mcp，其余返回 None。
+
+    给不支持自定义请求头、也不想走 OAuth 的客户端用：把固定主令牌放进
+    URL 路径，配置一次永久有效，重启 / 重建环境都不用重新授权。
+    注意 URL 会进浏览器历史与各级访问日志，只适合自己掌控的客户端；
+    令牌泄露时轮换主令牌即可同时吊销路径入口与全部 OAuth 令牌。
+    """
+    parts = path.split("/")
+    if len(parts) == 3 and parts[0] == "" and parts[2] == "mcp" and parts[1]:
+        if hmac.compare_digest(parts[1], TOKEN):
+            return "/mcp"
+    return None
+
+
 def _token_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -3094,6 +3109,18 @@ class BearerAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http":
             path = scope.get("path", "")
+            # 路径令牌入口 /<MCP_TOKEN>/mcp：改写为 /mcp 并注入 Bearer，
+            # 下游路由与审计看到的都是普通已鉴权请求，日志里不出现令牌。
+            target = _path_token_target(path)
+            if target is not None:
+                scope = dict(scope)
+                scope["path"] = target
+                scope["raw_path"] = target.encode()
+                scope["headers"] = [
+                    (k, v) for k, v in scope.get("headers", [])
+                    if k.lower() != b"authorization"
+                ] + [(b"authorization", f"Bearer {TOKEN}".encode())]
+                path = target
             if path not in OAUTH_PATHS and path not in SIGNED_DOWNLOAD_PATHS:
                 headers = {
                     k.decode().lower(): v.decode() for k, v in scope.get("headers", [])
@@ -3101,7 +3128,9 @@ class BearerAuthMiddleware:
                 raw = headers.get("authorization", "")
                 candidate = raw[7:].strip() if raw.startswith("Bearer ") else ""
                 if not _token_valid(candidate):
-                    audit(f"AUTH DENIED path={path}")
+                    # 疑似路径令牌的请求只记形状，不把候选令牌写进审计日志。
+                    shown = "/<token>/mcp" if path.endswith("/mcp") and path != "/mcp" else path
+                    audit(f"AUTH DENIED path={shown}")
                     await send(
                         {
                             "type": "http.response.start",

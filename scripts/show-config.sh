@@ -257,6 +257,7 @@ printf '%s\n' \
   "" \
   "[2] MCP 服务地址  $MCP_URL" \
   "    Bearer Token  $TOKEN" \
+  "    路径令牌地址  ${BASE}/${TOKEN}/mcp（免 OAuth/请求头，URL 含令牌勿外传）" \
   "    健康检查      http://127.0.0.1:${MCP_PORT_NUM}/health" \
   "" \
   "[3] MCP 客户端配置（可直接复制）" \

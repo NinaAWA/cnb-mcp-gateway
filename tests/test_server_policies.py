@@ -26,6 +26,7 @@ WANTED = {
     "_normalize", "_classify", "CATASTROPHIC_PATTERNS", "DESTRUCTIVE_PATTERNS",
     "_prefix_allowed", "_redirect_allowed", "_token_valid", "_prune_oauth_state",
     "_oauth_token_signature", "_issue_access_token", "_signed_token_valid",
+    "_path_token_target",
     "TOKEN_TTL",
 }
 
@@ -136,6 +137,16 @@ class TestOAuthPolicies(unittest.TestCase):
         self.assertFalse(NS["_token_valid"](expired))
         self.assertFalse(NS["_token_valid"]("v1.notanint.abc"))
         self.assertFalse(NS["_token_valid"]("v2.123.abc"))
+
+    def test_path_token_entry(self):
+        target = NS["_path_token_target"]
+        self.assertEqual(target("/unit-test-token/mcp"), "/mcp")
+        self.assertIsNone(target("/wrong-token/mcp"))
+        self.assertIsNone(target("/mcp"))
+        self.assertIsNone(target("/unit-test-token/other"))
+        self.assertIsNone(target("/unit-test-token/mcp/extra"))
+        self.assertIsNone(target("//mcp"))
+        self.assertIsNone(target(""))
 
     def test_oauth_state_pruning(self):
         NS["AUTH_CODES"]["expired"] = {"expires": time.time() - 1}
