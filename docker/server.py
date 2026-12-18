@@ -295,6 +295,22 @@ def _path_token_target(path: str) -> str | None:
     return None
 
 
+def _is_path_token_discovery(path: str) -> bool:
+    """路径令牌资源的 OAuth 发现请求 /.well-known/oauth-*/<token>/mcp。
+
+    这类客户端（如 Gemini 自定义 MCP）连接前会先探 OAuth 元数据：
+    若返回 401，它会误判为需要走 OAuth 并跳授权页。路径令牌入口
+    本身即凭据、无需 OAuth，应明确回 404 让客户端直接用 URL 连接。
+    只看路径形状、不校验令牌，避免变成令牌有效性 oracle。
+    """
+    for prefix in ("/.well-known/oauth-protected-resource/",
+                   "/.well-known/oauth-authorization-server/"):
+        if path.startswith(prefix):
+            rest = path[len(prefix):].split("/")
+            return len(rest) == 2 and bool(rest[0]) and rest[1] == "mcp"
+    return False
+
+
 def _token_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -3109,6 +3125,19 @@ class BearerAuthMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http":
             path = scope.get("path", "")
+            if _is_path_token_discovery(path):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 404,
+                        "headers": [(b"content-type", b"application/json")],
+                    }
+                )
+                await send(
+                    {"type": "http.response.body",
+                     "body": b'{"error":"oauth_not_required_for_path_token"}'}
+                )
+                return
             # 路径令牌入口 /<MCP_TOKEN>/mcp：改写为 /mcp 并注入 Bearer，
             # 下游路由与审计看到的都是普通已鉴权请求，日志里不出现令牌。
             target = _path_token_target(path)

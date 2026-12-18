@@ -26,7 +26,7 @@ WANTED = {
     "_normalize", "_classify", "CATASTROPHIC_PATTERNS", "DESTRUCTIVE_PATTERNS",
     "_prefix_allowed", "_redirect_allowed", "_token_valid", "_prune_oauth_state",
     "_oauth_token_signature", "_issue_access_token", "_signed_token_valid",
-    "_path_token_target",
+    "_path_token_target", "_is_path_token_discovery",
     "TOKEN_TTL",
 }
 
@@ -147,6 +147,15 @@ class TestOAuthPolicies(unittest.TestCase):
         self.assertIsNone(target("/unit-test-token/mcp/extra"))
         self.assertIsNone(target("//mcp"))
         self.assertIsNone(target(""))
+
+    def test_path_token_discovery_not_oauth(self):
+        is_disc = NS["_is_path_token_discovery"]
+        self.assertTrue(is_disc("/.well-known/oauth-protected-resource/abc/mcp"))
+        self.assertTrue(is_disc("/.well-known/oauth-authorization-server/abc/mcp"))
+        self.assertFalse(is_disc("/.well-known/oauth-protected-resource"))
+        self.assertFalse(is_disc("/.well-known/oauth-protected-resource/mcp"))
+        self.assertFalse(is_disc("/.well-known/oauth-protected-resource/abc/other"))
+        self.assertFalse(is_disc("/abc/mcp"))
 
     def test_oauth_state_pruning(self):
         NS["AUTH_CODES"]["expired"] = {"expires": time.time() - 1}
